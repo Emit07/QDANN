@@ -273,7 +273,6 @@ def test_a_truncated_scene_is_dropped_and_its_date_kept(monkeypatch):
     monkeypatch.setattr(mpc, "scenes", lambda **_: [bad, good])
     monkeypatch.setattr(mpc, "cdl_tiles", lambda **_: [])
     monkeypatch.setattr(mpc, "cropland", lambda **kw: mpc.inside(polygon, kw["on"]))
-    monkeypatch.setattr(mpc, "readable", lambda item: item is not bad)
 
     def date_means(group, *_):
         if bad in group:
