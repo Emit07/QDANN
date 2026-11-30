@@ -99,3 +99,52 @@ def test_winter_wheat_keeps_only_the_winter_class() -> None:
         crop="winter_wheat",
     )
     assert df["fips"].to_list() == ["19001"]
+
+
+def test_a_gateway_timeout_is_retried_and_a_client_error_is_not(monkeypatch):
+    import email.message
+    import io
+    import urllib.error
+
+    import pytest
+
+    calls = []
+
+    def urlopen(url, timeout):
+        calls.append(url)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(url, 504, "Gateway Time-out", email.message.Message(), io.BytesIO(b"<html>"))
+        return io.BytesIO(b"year,Value\n2018,1\n")
+
+    monkeypatch.setattr(nass.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(nass.time, "sleep", lambda s: None)
+    assert nass.get_rows((("year", "2018"),)) == [{"year": "2018", "Value": "1"}]
+    assert len(calls) == 2
+
+    def forbidden(url, timeout):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 401, "Unauthorized", email.message.Message(), io.BytesIO(b"bad key"))
+
+    calls.clear()
+    monkeypatch.setattr(nass.urllib.request, "urlopen", forbidden)
+    with pytest.raises(RuntimeError, match="401"):
+        nass.get_rows((("year", "2018"),))
+    assert len(calls) == 1
+
+
+def test_a_dropped_connection_is_retried(monkeypatch):
+    import io
+    import urllib.error
+
+    calls = []
+
+    def urlopen(url, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        return io.BytesIO(b"year,Value\n2018,1\n")
+
+    monkeypatch.setattr(nass.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(nass.time, "sleep", lambda s: None)
+    assert nass.get_rows((("year", "2018"),)) == [{"year": "2018", "Value": "1"}]
+    assert calls == [nass.TIMEOUT_S] * 2

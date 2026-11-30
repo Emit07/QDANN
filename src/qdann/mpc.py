@@ -397,11 +397,12 @@ def opened(href: str) -> rasterio.DatasetReader:
     return rasterio.open(planetary_computer.sign(href))
 
 
-def readable(item) -> bool:
-    """Whether every asset the reader uses opens, after the usual retries."""
+def readable(group: list, *args) -> bool:
+    """Whether `date_means(group, *args)` gets through after a short retry. Opening the
+    assets is not enough: a truncated asset can keep its header and fail only on the tiles
+    past its end (HTTP 416)."""
     try:
-        for name in ASSETS:
-            retry(lambda name=name: opened(item.assets[name].href).close())
+        retry(lambda: date_means(group, *args), attempts=2)
     except rasterio.errors.RasterioIOError:
         return False
     return True
@@ -535,9 +536,12 @@ def county_means(
                 lambda group=group: date_means(group, counties, grids, crops, points, full)
             )
         except rasterio.errors.RasterioIOError:
-            # MPC holds a few truncated assets (LC08 027/030 2022-07-23's nir08 is 12 kB),
-            # which fail on every retry: drop the scene, never the county-year
-            bad = [item for item in group if not readable(item)]
+            # MPC holds a few truncated assets, which fail on every retry: some do not open
+            # (LC08 027/030 2022-07-23's nir08 is 12 kB), some open and fail mid-read (LC08
+            # 022/034 2022-10-24's SR_B5). Rerun each scene alone to find them: drop the
+            # scene, never the county-year
+            args = (counties, grids, crops, points, full)
+            bad = [item for item in group if not readable([item], *args)]
             if not bad:
                 raise
             logger.warning("%s: skipping unreadable scene(s) %s", day, [i.id for i in bad])

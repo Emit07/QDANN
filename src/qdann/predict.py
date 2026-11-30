@@ -1,6 +1,8 @@
 """Stage 1 of notes/yield_layer_plan.md: yield at every crop pixel of a county-year.
 
   uv run python -m qdann.predict --crop maize --year 2018 --county 19169 19015
+  uv run python -m qdann.predict --crop maize --year 2018 --county 19169 --no-frames  # Sherlock task
+  uv run python -m qdann.predict --crop maize --year 2018   # 5' products from what --out holds
 
 One MPC pass reads every crop pixel's Landsat series (`mpc.county_means(full=True)`); Eq. 2
 is fit per pixel above `MIN_OBSERVATIONS` clear dates (15, AMBIGUITIES #28); each pixel takes its gridMET cell's
@@ -14,9 +16,15 @@ twenty weather features (`weather.cell_means`); the saved Stage 0 model
                                    to predicted yield, so it sums to NASS per county
   qdann_<year>_{H,cov,Ylo,Yhi}_<SPAM>.tif  area and coverage as `export`; the cell's mean
                                    pixel interval, t/ha
-  predict_<crop>_<year>.json       per county: mean q50 vs NASS, coverage, time, memory, bytes
+  <fips>/predict_<crop>_<year>.json  mean q50 vs NASS, coverage, the county fill, the model's
+                                   sha256, and the run's time, memory and bytes. Written last:
+                                   a county-year with one is done and is skipped on a rerun
   <fips>/features_<crop>_<year>.npz  the 27 features per crop pixel and the grid
                                    (`save_features`), so other weights apply offline
+
+A county-year is redone if its json names another model. The 5' products need every
+county of the state predicted by the loaded model (--allow-partial for a test subset).
+--no-frames leaves them out, for array tasks that run side by side.
 
 lo/hi carry the county-scale conformal margin from `tune`; at a pixel they are wider in
 truth, so Ylo/Yhi are a floor on the uncertainty, not a calibrated interval. A pixel with
@@ -26,9 +34,11 @@ products: the same model on the county's mean series, as the source table is bui
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import pathlib
+import re
 import resource
 import time
 
@@ -40,7 +50,7 @@ import shapely
 import torch
 from rasterio.transform import Affine
 
-from qdann import export, gee, harmonics, mpc, nass, weather
+from qdann import export, gee, harmonics, mpc, nass, tune, weather
 from qdann.model import QDANN
 
 logger = logging.getLogger(__name__)
@@ -62,6 +72,7 @@ def load(
     to load a GEE-trained arm on purpose, for comparison."""
     path = weather.DATA_DIR / "models" / f"qdann_{crop}.pt" if path is None else path
     saved = torch.load(path, weights_only=False)
+    saved["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     members = []
     for state_dict in saved.get("state_dicts") or [saved["state_dict"]]:
         members.append(QDANN(len(saved["features"]), dropout=saved["dropout"], intervals=True))
@@ -98,6 +109,18 @@ def check_reader(saved: dict) -> None:
     name = pathlib.Path(inputs[0]["path"]).name
     if "mpc" not in name:
         raise SystemExit(f"model was trained on {name}, not an MPC source table (AMBIGUITIES #27)")
+
+
+def landsat7_last(saved: dict) -> int | None:
+    """The last year the model's source table kept Landsat 7 (#30), from the `_l7_<year>`
+    in its name: pixels must be read with the same scenes (#27). None keeps every year."""
+    inputs = saved.get("provenance", {}).get("inputs") or [None]
+    if not isinstance(inputs[0], dict):
+        return None
+    # ponytail: the table name is the only record of the cutoff; store it in provenance
+    # once a new checkpoint is saved
+    match = re.search(r"_l7_(\d{4})", pathlib.Path(inputs[0]["path"]).name)
+    return int(match.group(1)) if match else None
 
 
 def pixel_harmonics(pixels: mpc.Pixels, crop: str, year: int) -> numpy.ndarray:
@@ -170,17 +193,23 @@ def save_features(
     )
 
 
-def load_features(path: pathlib.Path) -> tuple[pandas.DataFrame, numpy.ndarray, mpc.Grid]:
-    """`save_features`'s features, crop mask and grid."""
+def load_grid(path: pathlib.Path) -> tuple[numpy.ndarray, mpc.Grid]:
+    """`save_features`'s crop mask and grid, without reading the features."""
     with numpy.load(path) as f:
         crop = f["crop"]
-        grid = mpc.Grid(
+        return crop, mpc.Grid(
             crs=pyproj.CRS.from_wkt(str(f["crs"])),
             transform=Affine(*f["transform"]),
             width=crop.shape[1],
             height=crop.shape[0],
         )
-        return pandas.DataFrame(f["features"], columns=f["columns"].tolist()), crop, grid
+
+
+def load_features(path: pathlib.Path) -> tuple[pandas.DataFrame, numpy.ndarray, mpc.Grid]:
+    """`save_features`'s features, crop mask and grid."""
+    with numpy.load(path) as f:
+        features = pandas.DataFrame(f["features"], columns=f["columns"].tolist())
+    return features, *load_grid(path)
 
 
 def write_cog(bands: numpy.ndarray, pixels: mpc.Pixels, path: pathlib.Path) -> None:
@@ -257,99 +286,177 @@ def bytes_read() -> int:
     )
 
 
+def county_json(out: pathlib.Path, fips: str, crop: str, year: int) -> pathlib.Path:
+    return out / fips / f"predict_{crop}_{year}.json"
+
+
+def done_by(out: pathlib.Path, fips: str, crop: str, year: int, model_sha256: str) -> bool:
+    """Whether the county-year's outputs are on disk from this model; another model's are
+    redone in place."""
+    path = county_json(out, fips, crop, year)
+    return path.exists() and json.loads(path.read_text())["model_sha256"] == model_sha256
+
+
+def predict_counties(
+    model: QDANN, saved: dict, crop: str, year: int, fips: list[str], out: pathlib.Path
+) -> None:
+    """One MPC read of `fips` (one state); per county the COG, the features and, last,
+    the json."""
+    counties = mpc.state_counties(fips[0][:2], tuple(fips))
+    l7 = landsat7_last(saved)
+    started, read_before = time.monotonic(), bytes_read()
+    with rasterio.Env(**mpc.GDAL_ENV):
+        long, _, _, series = mpc.county_means(
+            crop=crop, year=year, counties=counties, full=True, landsat7_last=l7
+        )
+    if missing := sorted(set(fips) - set(series)):
+        raise SystemExit(f"{year}: no pixel series for {' '.join(missing)}")
+    read_s, read_bytes = time.monotonic() - started, bytes_read() - read_before
+    logger.info("read %d dates in %.0f s, %.2f GB", long["date"].nunique(), read_s, read_bytes / 1e9)
+
+    region = shapely.union_all(list(counties.values()))
+    cells = weather.cell_means(crop=crop, year=year, bounds=region.bounds)
+    labels = weather.read(weather.DATA_DIR / f"nass_{crop}.parquet")
+    labels = labels[labels["year"] == year].set_index("fips")[weather.LABEL_COLUMN]
+    county_harmonics = county_inputs(long, crop=crop)
+    run = {
+        # for the whole run, shared by its counties
+        "dates": int(long["date"].nunique()),
+        "landsat7_last": l7,
+        "code": tune.provenance(),
+        "read_s": read_s,
+        # machine-wide, see bytes_read
+        "received_gb": read_bytes / 1e9,
+        "counties_in_run": len(series),
+    }
+    for fips_, pixels in series.items():
+        # the json marks a county-year done, so it goes first and comes back last
+        county_json(out, fips_, crop, year).unlink(missing_ok=True)
+        t0 = time.monotonic()
+        features = pandas.DataFrame(
+            pixel_harmonics(pixels, crop=crop, year=year),
+            columns=list(weather.HARMONIC_COLUMNS),
+        ).join(cells.at(*lonlat(pixels)))
+        save_features(
+            features[saved["features"]], pixels, out / fips_ / f"features_{crop}_{year}.npz"
+        )
+        q50, lo, hi = apply(model, saved, features)
+        write_cog(numpy.stack([q50, lo, hi]), pixels, out / fips_ / f"qdann_{crop}_{year}.tif")
+        # the county row's weather is the mean over its crop pixels, against the source
+        # table's mean over gridMET cells (weather.county_means): near equal in crop counties
+        row = county_harmonics.loc[[fips_]].reset_index(drop=True).join(
+            features[list(weather.weather_columns(crop))].mean().to_frame().T
+        )
+        fill = [v[0] for v in apply(model, saved, row)]
+        if numpy.isnan(fill[0]):
+            fill = [numpy.nanmean(v) for v in (q50, lo, hi)]
+        report = {
+            "model_sha256": saved["sha256"],
+            "fill": [float(v) for v in fill],
+            "crop_pixels": len(q50),
+            "predicted_share": float(numpy.isfinite(q50).mean()),
+            "mean_q50": float(numpy.nanmean(q50)),
+            "county_q50": float(fill[0]),
+            "filled_mean_q50": float(numpy.where(numpy.isfinite(q50), q50, fill[0]).mean()),
+            "nass_yield": float(labels.get(fips_, numpy.nan)),
+            "pixel_sd_q50": float(numpy.nanstd(q50)),
+            "mean_interval_width": float(numpy.nanmean(hi - lo)),
+            "fit_and_predict_s": time.monotonic() - t0,
+            # kilobytes on Linux
+            "max_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
+        } | run
+        logger.info("%s: %s", fips_, report)
+        path = county_json(out, fips_, crop, year)
+        path.with_suffix(".part").write_text(json.dumps(report, indent=2))
+        path.with_suffix(".part").rename(path)
+
+
+def load_county(
+    out: pathlib.Path, fips: str, crop: str, year: int
+) -> tuple[str, tuple[mpc.Pixels, numpy.ndarray, numpy.ndarray, numpy.ndarray]]:
+    """The model's sha256, and one county-year as `frames` takes it: unpredicted pixels
+    carry the county fill."""
+    report = json.loads(county_json(out, fips, crop, year).read_text())
+    crop_mask, grid = load_grid(out / fips / f"features_{crop}_{year}.npz")
+    with rasterio.open(out / fips / f"qdann_{crop}_{year}.tif") as src:
+        bands = src.read()[:, crop_mask].astype(float)
+    filled = (numpy.where(numpy.isfinite(v), v, f) for v, f in zip(bands, report["fill"]))
+    # frames reads only the mask and grid, so the series are left out
+    return report["model_sha256"], (mpc.Pixels(grid, crop_mask, None, None, None), *filled)
+
+
+def nass_totals(out: pathlib.Path, crop: str, state: str) -> pandas.DataFrame:
+    """`nass.totals` for the state over the CDL era, district map in `attrs`, fetched once
+    into `out` and reused by every year's products, so they all rest on one NASS pull
+    (and a cluster job needs neither the API key nor the API: copy the file in)."""
+    path = out / f"nass_totals_{crop}_{state}.parquet"
+    if not path.exists():
+        area_rows, production_rows = nass.fetch_rows(
+            crop=crop, years=export.DISTRICT_YEARS, state_fips=(state,)
+        )
+        stats = nass.totals(area_rows=area_rows, production_rows=production_rows, crop=crop)
+        stats.to_parquet(path.with_suffix(".part"))
+        path.with_suffix(".part").rename(path)
+    stats = pandas.read_parquet(path)
+    assert "districts" in stats.attrs, f"{path} lost its district map"
+    return stats
+
+
+def write_frames(
+    out: pathlib.Path, crop: str, year: int, model_sha256: str, allow_partial: bool = False
+) -> None:
+    """The 5' products over every county-year under `out` that has its json: all from the
+    model `model_sha256`, and every county of the state unless `allow_partial`."""
+    done = sorted(p.parent.name for p in out.glob(f"*/predict_{crop}_{year}.json"))
+    if not done:
+        raise SystemExit(f"no predict_{crop}_{year}.json under {out}")
+    states = {fips[:2] for fips in done}
+    assert len(states) == 1, f"one state per frame set, got {sorted(states)}"
+    if (missing := sorted(set(mpc.state_counties(*states)) - set(done))) and not allow_partial:
+        raise SystemExit(f"{year}: {len(missing)} counties not predicted: {' '.join(missing)}")
+    loaded = {fips: load_county(out, fips, crop, year) for fips in done}
+    if stale := sorted(f for f, (sha, _) in loaded.items() if sha != model_sha256):
+        raise SystemExit(f"{year}: {' '.join(stale)} predicted by another model; rerun them")
+    county = {fips: c for fips, (_, c) in loaded.items()}
+    stats = nass_totals(out, crop, *states)
+    districts = stats.attrs["districts"]
+    # the whole year: pooled rows (district "combined counties", the statewide 99 row from
+    # 2020, #31) have no fips, and carry the counties NASS withholds
+    stats = stats[stats["year"] == year]
+    spam = export.CROP_TO_SPAM[crop]
+    for name, grid in frames(county, stats, districts).items():
+        prefix = {"raw_P": "qdann-raw", "anchored_P": "qdann-anchored"}.get(name, "qdann")
+        export.write(grid, out / f"{prefix}_{year}_{name.split('_')[-1]}_{spam}.tif")
+    logger.info("%d 5' products from %d counties: %s", year, len(done), " ".join(done))
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--crop", choices=sorted(export.CROP_TO_SPAM), default="maize")
     parser.add_argument("--year", type=int, required=True)
-    parser.add_argument("--county", nargs="+", required=True, help="five-digit FIPS")
+    parser.add_argument(
+        "--county", nargs="+", default=[],
+        help="five-digit FIPS to read; without it only the 5' products are rebuilt",
+    )
     parser.add_argument("--out", type=pathlib.Path, default=gee.DATA_DIR / "predict")
+    parser.add_argument(
+        "--no-frames", action="store_true", help="per-county outputs only (array tasks)"
+    )
+    parser.add_argument(
+        "--allow-partial", action="store_true", help="5' products from a subset of counties"
+    )
     args = parser.parse_args()
 
     model, saved = load(args.crop)
-    state = args.county[0][:2]
-    assert all(f[:2] == state for f in args.county), "one state per run"
-    counties = mpc.state_counties(state, tuple(args.county))
-    started, read_before = time.monotonic(), bytes_read()
-    with rasterio.Env(**mpc.GDAL_ENV):
-        long, _, _, series = mpc.county_means(
-            crop=args.crop, year=args.year, counties=counties, full=True
-        )
-    read_s, read_bytes = time.monotonic() - started, bytes_read() - read_before
-    logger.info("read %d dates in %.0f s, %.2f GB", long["date"].nunique(), read_s, read_bytes / 1e9)
-
-    region = shapely.union_all(list(counties.values()))
-    cells = weather.cell_means(crop=args.crop, year=args.year, bounds=region.bounds)
-    labels = weather.read(weather.DATA_DIR / f"nass_{args.crop}.parquet")
-    labels = labels[labels["year"] == args.year].set_index("fips")[weather.LABEL_COLUMN]
-    report, county = {}, {}
-    county_harmonics = county_inputs(long, crop=args.crop)
-    for fips, pixels in series.items():
-        t0 = time.monotonic()
-        features = pandas.DataFrame(
-            pixel_harmonics(pixels, crop=args.crop, year=args.year),
-            columns=list(weather.HARMONIC_COLUMNS),
-        ).join(cells.at(*lonlat(pixels)))
-        save_features(
-            features[saved["features"]],
-            pixels,
-            args.out / fips / f"features_{args.crop}_{args.year}.npz",
-        )
-        q50, lo, hi = apply(model, saved, features)
-        write_cog(
-            numpy.stack([q50, lo, hi]),
-            pixels,
-            args.out / fips / f"qdann_{args.crop}_{args.year}.tif",
-        )
-        # the county row's weather is the mean over its crop pixels, against the source
-        # table's mean over gridMET cells (weather.county_means): near equal in crop counties
-        row = county_harmonics.loc[[fips]].reset_index(drop=True).join(
-            features[list(weather.weather_columns(args.crop))].mean().to_frame().T
-        )
-        fill = [v[0] for v in apply(model, saved, row)]
-        if numpy.isnan(fill[0]):
-            fill = [numpy.nanmean(v) for v in (q50, lo, hi)]
-        county[fips] = (
-            pixels,
-            *(numpy.where(numpy.isfinite(v), v, f) for v, f in zip((q50, lo, hi), fill)),
-        )
-        report[fips] = {
-            "crop_pixels": len(q50),
-            "predicted_share": float(numpy.isfinite(q50).mean()),
-            "mean_q50": float(numpy.nanmean(q50)),
-            "county_q50": float(fill[0]),
-            "filled_mean_q50": float(county[fips][1].mean()),
-            "nass_yield": float(labels.get(fips, numpy.nan)),
-            "pixel_sd_q50": float(numpy.nanstd(q50)),
-            "mean_interval_width": float(numpy.nanmean(hi - lo)),
-            "fit_and_predict_s": time.monotonic() - t0,
-        }
-        logger.info("%s: %s", fips, report[fips])
-
-    area_rows, production_rows = nass.fetch_rows(
-        crop=args.crop, years=export.DISTRICT_YEARS, state_fips=(state,)
-    )
-    stats = nass.totals(area_rows=area_rows, production_rows=production_rows, crop=args.crop)
-    districts = stats.attrs["districts"]
-    stats = stats[(stats["year"] == args.year) & stats["fips"].isin(list(counties))]
-    spam = export.CROP_TO_SPAM[args.crop]
-    for name, grid in frames(county, stats, districts).items():
-        prefix = {"raw_P": "qdann-raw", "anchored_P": "qdann-anchored"}.get(name, "qdann")
-        export.write(grid, args.out / f"{prefix}_{args.year}_{name.split('_')[-1]}_{spam}.tif")
-
-    summary = {
-        "counties": report,
-        "dates": int(long["date"].nunique()),
-        "read_s": read_s,
-        # machine-wide, see bytes_read
-        "received_gb": read_bytes / 1e9,
-        "total_s": time.monotonic() - started,
-        # kilobytes on Linux
-        "max_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
-    }
-    path = args.out / f"predict_{args.crop}_{args.year}.json"
-    path.write_text(json.dumps(summary, indent=2))
-    print(json.dumps(summary, indent=2))
+    assert len({f[:2] for f in args.county}) <= 1, "one state per run"
+    todo = [f for f in args.county if not done_by(args.out, f, args.crop, args.year, saved["sha256"])]
+    if skipped := sorted(set(args.county) - set(todo)):
+        logger.info("%d: already done, skipping %s", args.year, " ".join(skipped))
+    if todo:
+        predict_counties(model, saved, args.crop, args.year, todo, args.out)
+    if not args.no_frames:
+        write_frames(args.out, args.crop, args.year, saved["sha256"], args.allow_partial)
     return 0
 
 

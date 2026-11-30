@@ -1,6 +1,7 @@
 """Stage 1's per-pixel features and the 5' products built from pixel yields."""
 
 import numpy
+import pytest
 import pandas
 import pyproj
 from rasterio.transform import Affine
@@ -102,3 +103,78 @@ def test_features_round_trip_with_their_grid(tmp_path):
     pandas.testing.assert_frame_equal(got, features.astype("float32"))
     assert (crop == pixels.crop).all()
     assert grid == pixels.on
+
+
+def test_landsat7_cutoff_comes_from_the_source_table_name():
+    table = lambda name: {"provenance": {"inputs": [{"path": f"data/{name}", "sha256": "x"}]}}  # noqa: E731
+    assert predict.landsat7_last(table("source_mpc_maize_2008_2023_l7_2021.parquet")) == 2021
+    assert predict.landsat7_last(table("source_mpc_maize.parquet")) is None
+    assert predict.landsat7_last({}) is None
+
+
+def _write_county(out, fips, pixels, q50, fill, sha):
+    import json
+
+    predict.save_features(pandas.DataFrame({"a": q50}), pixels, out / fips / "features_maize_2018.npz")
+    predict.write_cog(numpy.stack([q50, q50 - 1, q50 + 1]), pixels, out / fips / "qdann_maize_2018.tif")
+    report = {"model_sha256": sha, "fill": fill}
+    predict.county_json(out, fips, "maize", 2018).write_text(json.dumps(report))
+
+
+def test_frames_from_disk_keep_pooled_counties_and_refuse_stale_or_partial_sets(tmp_path, monkeypatch):
+    ames, far, pooled = _pixels(-93.62, 42.03, 2), _pixels(-95.5, 41.5, 1), _pixels(-91.5, 41.0, 1)
+    _write_county(tmp_path, "19169", ames, numpy.array([10.0, 12.0, numpy.nan, 14.0]), [20.0, 19.0, 21.0], "m")
+    _write_county(tmp_path, "19155", far, numpy.array([9.0]), [0.0, 0.0, 0.0], "m")
+    # withheld: NASS has no row of its own, only its district's combined row (fips None)
+    _write_county(tmp_path, "19087", pooled, numpy.array([11.0]), [0.0, 0.0, 0.0], "m")
+    # a county with a COG and features but no json is not done, so it is left out
+    stray = _pixels(-92.0, 43.0, 1)
+    _write_county(tmp_path, "19001", stray, numpy.array([5.0]), [0.0, 0.0, 0.0], "m")
+    predict.county_json(tmp_path, "19001", "maize", 2018).unlink()
+    stats = pandas.DataFrame(
+        [["19169", "19-50", 2018, 100.0, 1000.0], ["19155", "19-70", 2018, 50.0, 400.0],
+         [None, "19-90", 2018, 30.0, 330.0], ["19169", "19-50", 2017, 1.0, 1.0]],
+        columns=["fips", "asd", "year", "area_ha", "production_t"],
+    )
+    districts = {"19169": "19-50", "19155": "19-70", "19087": "19-90"}
+    stats.attrs["districts"] = districts
+    # the cached totals, as nass_totals writes them: attrs survive the parquet round trip
+    stats.to_parquet(tmp_path / "nass_totals_maize_19.parquet")
+    monkeypatch.setattr(predict.nass, "fetch_rows", lambda **_: pytest.fail("refetched"))
+    state = {"19169": None, "19155": None, "19087": None}
+    monkeypatch.setattr(predict.mpc, "state_counties", lambda s: state)
+    written = {}
+    monkeypatch.setattr(predict.export, "write", lambda grid, path: written.update({path.name: grid}))
+    predict.write_frames(tmp_path, "maize", 2018, "m")
+
+    # the unpredicted pixel takes the json's fill (20), not the county mean
+    expected = predict.frames(
+        {
+            "19169": (ames, numpy.array([10.0, 12.0, 20.0, 14.0]), numpy.array([9.0, 11.0, 19.0, 13.0]),
+                      numpy.array([11.0, 13.0, 21.0, 15.0])),
+            "19155": (far, numpy.array([9.0]), numpy.array([8.0]), numpy.array([10.0])),
+            "19087": (pooled, numpy.array([11.0]), numpy.array([10.0]), numpy.array([12.0])),
+        },
+        stats[stats["year"] == 2018], districts,
+    )
+    numpy.testing.assert_allclose(written["qdann-raw_2018_P_MAIZ.tif"], expected["raw_P"])
+    numpy.testing.assert_allclose(written["qdann_2018_Ylo_MAIZ.tif"], expected["Ylo"])
+    # the pooled county keeps its district's area and production
+    assert written["qdann_2018_H_MAIZ.tif"].sum() == 180.0
+    assert written["qdann-anchored_2018_P_MAIZ.tif"].sum() == 1730.0
+    assert written["qdann-raw_2018_P_MAIZ.tif"].sum() == 100.0 * 14.0 + 50.0 * 9.0 + 30.0 * 11.0
+
+    with pytest.raises(SystemExit, match="another model"):
+        predict.write_frames(tmp_path, "maize", 2018, "the model loaded now")
+    state["19003"] = None
+    with pytest.raises(SystemExit, match="1 counties not predicted: 19003"):
+        predict.write_frames(tmp_path, "maize", 2018, "m")
+    predict.write_frames(tmp_path, "maize", 2018, "m", allow_partial=True)
+
+
+def test_a_county_year_is_redone_when_its_json_names_another_model(tmp_path):
+    pixels = _pixels(-93.62, 42.03, 1)
+    _write_county(tmp_path, "19169", pixels, numpy.array([10.0]), [0.0, 0.0, 0.0], "old")
+    assert predict.done_by(tmp_path, "19169", "maize", 2018, "old")
+    assert not predict.done_by(tmp_path, "19169", "maize", 2018, "new")
+    assert not predict.done_by(tmp_path, "19155", "maize", 2018, "old")

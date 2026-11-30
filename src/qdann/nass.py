@@ -12,9 +12,11 @@ counties than the YIELD statistic does.
 import argparse
 import collections
 import csv
+import http.client
 import io
 import logging
 import pathlib
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +31,9 @@ logger = logging.getLogger(__name__)
 API_URL = "https://quickstats.nass.usda.gov/api/api_GET/"
 # the API errors with "exceeds limit = 50000" rather than truncating
 RECORD_LIMIT = 50000
+RETRIES = 5
+# a large query takes about a minute; a stalled socket must not hang a job for hours
+TIMEOUT_S = 300
 # a query matching no record is answered with HTTP 400 and this body rather than an empty
 # CSV, so an unrecognised parameter value cannot be told apart from an empty result
 EMPTY_RESULT_BODY = '{"error":["bad request - invalid query"]}'
@@ -60,21 +65,34 @@ DATA_DIR = pathlib.Path(__file__).parents[2] / "data"
 
 
 def get_rows(params: tuple[tuple[str, str], ...]) -> list[dict[str, str]]:
-    """GET one Quick Stats query, returning [] for the 400 that means "no records"."""
-    try:
-        with urllib.request.urlopen(
-            f"{API_URL}?{urllib.parse.urlencode(params)}"
-        ) as response:
-            body = response.read().decode()
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode()
-        if exc.code == 400 and body.strip() == EMPTY_RESULT_BODY:
-            return []
-        # the key rides in the query string, so report the parameters without it
-        redacted = [(name, value) for name, value in params if name != "key"]
-        raise RuntimeError(
-            f"Quick Stats {exc.code:d} on {redacted}: {body[:200]}"
-        ) from None
+    """GET one Quick Stats query, returning [] for the 400 that means "no records".
+    A server error is retried with backoff: the gateway times out now and then (504)."""
+    for attempt in range(RETRIES):
+        try:
+            with urllib.request.urlopen(
+                f"{API_URL}?{urllib.parse.urlencode(params)}", timeout=TIMEOUT_S
+            ) as response:
+                body = response.read().decode()
+            break
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode()
+            if exc.code == 400 and body.strip() == EMPTY_RESULT_BODY:
+                return []
+            if exc.code >= 500 and attempt < RETRIES - 1:
+                logger.warning("Quick Stats %d; retrying in %d s", exc.code, 10 * 2**attempt)
+                time.sleep(10 * 2**attempt)
+                continue
+            # the key rides in the query string, so report the parameters without it
+            redacted = [(name, value) for name, value in params if name != "key"]
+            raise RuntimeError(
+                f"Quick Stats {exc.code:d} on {redacted}: {body[:200]}"
+            ) from None
+        # a dropped or stalled connection (URLError wraps socket timeouts on connect)
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError) as exc:
+            if attempt == RETRIES - 1:
+                raise
+            logger.warning("Quick Stats %s; retrying in %d s", exc, 10 * 2**attempt)
+            time.sleep(10 * 2**attempt)
     rows = list(csv.DictReader(io.StringIO(body)))
     assert len(rows) < RECORD_LIMIT, (
         f"{len(rows):d} records hit the cap; split the query"
