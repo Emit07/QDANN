@@ -171,6 +171,38 @@ def test_frames_from_disk_keep_pooled_counties_and_refuse_stale_or_partial_sets(
         predict.write_frames(tmp_path, "maize", 2018, "m")
     predict.write_frames(tmp_path, "maize", 2018, "m", allow_partial=True)
 
+    # 30 m anchored: NASS yield 1000 / 100 = 10 over a filled mean of 14; band 2 marks the fill
+    del state["19003"]
+    predict.write_anchored_30m(tmp_path, "maize", 2018, "m")
+    import rasterio
+    with rasterio.open(tmp_path / "19169" / "qdann-anchored_maize_2018.tif") as src:
+        bands = src.read()[:, ames.crop]
+        assert src.descriptions == ("yield_anchored", "predicted")
+    numpy.testing.assert_allclose(bands[0], numpy.array([10.0, 12.0, 20.0, 14.0]) * 10 / 14, rtol=1e-6)
+    numpy.testing.assert_array_equal(bands[1], [1.0, 1.0, 0.0, 1.0])
+
+
+def test_anchoring_gives_each_nass_unit_its_yield_and_a_pool_one_shared_factor():
+    county = {
+        "19169": (None, numpy.array([10.0, 14.0])),   # own row: 2400 t / 200 ha = 12
+        "19087": (None, numpy.array([8.0])),          # pooled with 19011 in 19-90
+        "19011": (None, numpy.array([12.0, 12.0, 8.0])),
+        "19001": (None, numpy.array([5.0])),          # in no published unit
+    }
+    stats = pandas.DataFrame(
+        [["19169", "19-50", 200.0, 2400.0], [None, "19-90", 40.0, 400.0]],
+        columns=["fips", "asd", "area_ha", "production_t"],
+    )
+    out = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90", "19001": "19-10"})
+    numpy.testing.assert_allclose(out["19169"], [10.0, 14.0])
+    # pool mean 10 against NASS 10: one factor (1.0), so 19087 stays below 19011
+    numpy.testing.assert_allclose(out["19087"], [8.0])
+    numpy.testing.assert_allclose(out["19011"], [12.0, 12.0, 8.0])
+    assert "19001" not in out
+    stats.loc[1, "production_t"] = 500.0  # NASS 12.5: everything in the pool scales by 1.25
+    out = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90"})
+    numpy.testing.assert_allclose(numpy.concatenate([out["19087"], out["19011"]]), [10.0, 15.0, 15.0, 10.0])
+
 
 def test_a_county_year_is_redone_when_its_json_names_another_model(tmp_path):
     pixels = _pixels(-93.62, 42.03, 1)

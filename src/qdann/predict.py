@@ -3,6 +3,7 @@
   uv run python -m qdann.predict --crop maize --year 2018 --county 19169 19015
   uv run python -m qdann.predict --crop maize --year 2018 --county 19169 --no-frames  # Sherlock task
   uv run python -m qdann.predict --crop maize --year 2018   # 5' products from what --out holds
+  uv run python -m qdann.predict --crop maize --year 2018 --anchored-30m   # 30 m anchored maps
 
 One MPC pass reads every crop pixel's Landsat series (`mpc.county_means(full=True)`); Eq. 2
 is fit per pixel above `MIN_OBSERVATIONS` clear dates (15, AMBIGUITIES #28); each pixel takes its gridMET cell's
@@ -16,6 +17,10 @@ twenty weather features (`weather.cell_means`); the saved Stage 0 model
                                    to predicted yield, so it sums to NASS per county
   qdann_<year>_{H,cov,Ylo,Yhi}_<SPAM>.tif  area and coverage as `export`; the cell's mean
                                    pixel interval, t/ha
+  <fips>/qdann-anchored_<crop>_<year>.tif  (--anchored-30m) 30 m, band 1 q50 (fill included)
+                                   times one factor per NASS unit, so the unit's mean is
+                                   NASS's yield (#34); band 2 1 = own prediction, 0 = county
+                                   fill. No low/high: within-county uncertainty is unmeasured
   <fips>/predict_<crop>_<year>.json  mean q50 vs NASS, coverage, the county fill, the model's
                                    sha256, and the run's time, memory and bytes. Written last:
                                    a county-year with one is done and is skipped on a rerun
@@ -212,7 +217,10 @@ def load_features(path: pathlib.Path) -> tuple[pandas.DataFrame, numpy.ndarray, 
     return features, *load_grid(path)
 
 
-def write_cog(bands: numpy.ndarray, pixels: mpc.Pixels, path: pathlib.Path) -> None:
+def write_cog(
+    bands: numpy.ndarray, pixels: mpc.Pixels, path: pathlib.Path,
+    names: tuple[str, ...] = ("q50", "lo", "hi"),
+) -> None:
     grid = numpy.full((len(bands), pixels.on.height, pixels.on.width), numpy.nan, "float32")
     grid[:, pixels.crop] = bands
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -230,7 +238,7 @@ def write_cog(bands: numpy.ndarray, pixels: mpc.Pixels, path: pathlib.Path) -> N
         compress="deflate",
     ) as dst:
         dst.write(grid)
-        dst.descriptions = ("q50", "lo", "hi")
+        dst.descriptions = names
 
 
 def cell_sums(
@@ -402,11 +410,12 @@ def nass_totals(out: pathlib.Path, crop: str, state: str) -> pandas.DataFrame:
     return stats
 
 
-def write_frames(
+def load_year(
     out: pathlib.Path, crop: str, year: int, model_sha256: str, allow_partial: bool = False
-) -> None:
-    """The 5' products over every county-year under `out` that has its json: all from the
-    model `model_sha256`, and every county of the state unless `allow_partial`."""
+) -> tuple[dict, pandas.DataFrame, dict[str, str]]:
+    """Every county-year under `out` that has its json (`load_county`), with that year's
+    NASS totals and district map: all from the model `model_sha256`, and every county of
+    the state unless `allow_partial`."""
     done = sorted(p.parent.name for p in out.glob(f"*/predict_{crop}_{year}.json"))
     if not done:
         raise SystemExit(f"no predict_{crop}_{year}.json under {out}")
@@ -422,12 +431,57 @@ def write_frames(
     districts = stats.attrs["districts"]
     # the whole year: pooled rows (district "combined counties", the statewide 99 row from
     # 2020, #31) have no fips, and carry the counties NASS withholds
-    stats = stats[stats["year"] == year]
+    return county, stats[stats["year"] == year], districts
+
+
+def write_frames(
+    out: pathlib.Path, crop: str, year: int, model_sha256: str, allow_partial: bool = False
+) -> None:
+    """The 5' products from `load_year`."""
+    county, stats, districts = load_year(out, crop, year, model_sha256, allow_partial)
     spam = export.CROP_TO_SPAM[crop]
     for name, grid in frames(county, stats, districts).items():
         prefix = {"raw_P": "qdann-raw", "anchored_P": "qdann-anchored"}.get(name, "qdann")
         export.write(grid, out / f"{prefix}_{year}_{name.split('_')[-1]}_{spam}.tif")
-    logger.info("%d 5' products from %d counties: %s", year, len(done), " ".join(done))
+    logger.info("%d 5' products from %d counties: %s", year, len(county), " ".join(county))
+
+
+def anchor(
+    county: dict[str, tuple[mpc.Pixels, numpy.ndarray, numpy.ndarray, numpy.ndarray]],
+    stats: pandas.DataFrame,
+    districts: dict[str, str],
+) -> dict[str, numpy.ndarray]:
+    """Each county's pixel q50 (fill included) times one factor per NASS unit, so the unit's
+    mean pixel yield is NASS's yield (#34): the 30 m form of `frames`' anchored_P, which
+    places production in proportion to q50 and area evenly over the unit's pixels. A pooled
+    unit's counties share a factor, so the model's differences between them survive. A
+    county in no published unit is left out."""
+    out = {}
+    for row, members in export.pools(list(county), stats, districts).values():
+        q50 = numpy.concatenate([county[f][1] for f in members])
+        factor = row["production_t"] / row["area_ha"] / q50.mean()
+        out |= {f: county[f][1] * factor for f in members}
+    return out
+
+
+def write_anchored_30m(
+    out: pathlib.Path, crop: str, year: int, model_sha256: str, allow_partial: bool = False
+) -> None:
+    """Per county `<fips>/qdann-anchored_<crop>_<year>.tif`: band 1 the anchored yield
+    (t/ha), band 2 1 where the pixel has its own prediction and 0 where it took the county
+    fill. No low/high bands: anchoring removes the county-level error the margin was
+    calibrated for, and what is left within the county is unmeasured (#34)."""
+    county, stats, districts = load_year(out, crop, year, model_sha256, allow_partial)
+    maps = anchor(county, stats, districts)
+    for fips, anchored in maps.items():
+        pixels = county[fips][0]
+        with rasterio.open(out / fips / f"qdann_{crop}_{year}.tif") as src:
+            predicted = numpy.isfinite(src.read(1)[pixels.crop]).astype(float)
+        write_cog(numpy.stack([anchored, predicted]), pixels,
+                  out / fips / f"qdann-anchored_{crop}_{year}.tif", ("yield_anchored", "predicted"))
+    if left := sorted(set(county) - set(maps)):
+        logger.warning("%d: no NASS unit for %s, no anchored map", year, " ".join(left))
+    logger.info("%d 30 m anchored maps from %d counties", year, len(county))
 
 
 def main() -> int:
@@ -446,6 +500,10 @@ def main() -> int:
     parser.add_argument(
         "--allow-partial", action="store_true", help="5' products from a subset of counties"
     )
+    parser.add_argument(
+        "--anchored-30m", action="store_true",
+        help="write the per-county 30 m anchored maps instead of the 5' products",
+    )
     args = parser.parse_args()
 
     model, saved = load(args.crop)
@@ -455,7 +513,9 @@ def main() -> int:
         logger.info("%d: already done, skipping %s", args.year, " ".join(skipped))
     if todo:
         predict_counties(model, saved, args.crop, args.year, todo, args.out)
-    if not args.no_frames:
+    if args.anchored_30m:
+        write_anchored_30m(args.out, args.crop, args.year, saved["sha256"], args.allow_partial)
+    elif not args.no_frames:
         write_frames(args.out, args.crop, args.year, saved["sha256"], args.allow_partial)
     return 0
 

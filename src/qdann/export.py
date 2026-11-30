@@ -58,6 +58,28 @@ def cell_index(mask: numpy.ndarray, on: mpc.Grid) -> numpy.ndarray:
     return row * FRAME[1] + col
 
 
+def pools(
+    fips: list[str], stats: pandas.DataFrame, districts: dict[str, str]
+) -> dict[str, tuple[pandas.Series, list[str]]]:
+    """Each published unit in one year of `nass.totals`, with its row and its counties: a
+    county with its own row is its own unit; one without pools under its district's
+    combined row, else its state's asd 99 row (#31). Counties in no unit are left out."""
+    published = stats[stats["fips"].notna()].set_index("fips")
+    combined = stats[stats["fips"].isna()].set_index("asd")
+    members: dict[str, list[str]] = {}
+    for f in fips:
+        if f in published.index:
+            members[f] = [f]
+        elif districts.get(f) in combined.index:
+            members.setdefault(districts[f], []).append(f)
+        elif f"{f[:2]}-99" in combined.index:  # NASS pools statewide from 2020 (#31)
+            members.setdefault(f"{f[:2]}-99", []).append(f)
+    return {
+        unit: (published.loc[unit] if unit in published.index else combined.loc[unit], m)
+        for unit, m in members.items()
+    }
+
+
 def spread(
     pixels: dict[str, tuple[numpy.ndarray, numpy.ndarray]],
     stats: pandas.DataFrame,
@@ -78,19 +100,7 @@ def spread(
     for cells, counts in pixels.values():
         numpy.add.at(crop_pixels, cells, counts)
 
-    published = stats[stats["fips"].notna()].set_index("fips")
-    combined = stats[stats["fips"].isna()].set_index("asd")
-    pools: dict[str, list[str]] = {}
-    for fips in pixels:
-        if fips in published.index:
-            pools[fips] = [fips]
-        elif districts.get(fips) in combined.index:
-            pools.setdefault(districts[fips], []).append(fips)
-        elif f"{fips[:2]}-99" in combined.index:  # NASS pools statewide from 2020 (#31)
-            pools.setdefault(f"{fips[:2]}-99", []).append(fips)
-
-    for unit, members in pools.items():
-        row = published.loc[unit] if unit in published.index else combined.loc[unit]
+    for unit, (row, members) in (units := pools(list(pixels), stats, districts)).items():
         cells = numpy.concatenate([pixels[f][0] for f in members])
         counts = numpy.concatenate([pixels[f][1] for f in members]).astype(numpy.float64)
         total = counts.sum()
@@ -101,7 +111,9 @@ def spread(
         numpy.add.at(area, cells, row["area_ha"] * counts / total)
         numpy.add.at(covered, cells, counts)
 
-    placed = set(pools)
+    published = stats[stats["fips"].notna()].set_index("fips")
+    combined = stats[stats["fips"].isna()].set_index("asd")
+    placed = set(units)
     for unit, row in pandas.concat([published, combined]).iterrows():
         if unit not in placed:
             logger.warning("%s publishes %.0f t on no mapped pixel", unit, row["production_t"])

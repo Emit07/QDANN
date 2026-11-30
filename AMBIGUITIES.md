@@ -854,3 +854,29 @@ a hypothesis, not checked. Finney (20055) 2021 already sits outside Iowa's range
 option 1. Options 2–4 change the method and are Ale's call.
 
 `open`
+
+## 34. The 30 m map is anchored to NASS, multiplicatively, and ships without bounds
+
+**Paper.** Ma et al. publish raw pixel predictions; no anchoring to survey totals.
+
+**Problem.** jdLUC plans to move from county yields to pixels. The raw model's county level
+is off NASS by up to ±0.35 t/ha in sample (2020 +0.43 held out at pixel scale), and about
+19% of crop pixels (71% in 2012) are under the clear-date floor (#28).
+
+**Choice (Ale, 2026-11-30).**
+- **Multiplicative anchoring.** Each pixel's q50, fill included, is multiplied by one factor per
+  NASS unit: NASS yield / mean pixel q50 over the unit (`predict.anchor`). The unit's mean
+  pixel yield is then NASS's, and relative differences within it are the model's. This is
+  the 30 m form of the 5′ anchored P (production in proportion to q50, area even). A pooled
+  unit (#31) shares one factor, so the model's differences between withheld counties survive.
+- **Fill pixels are kept and flagged**: band 2 is 1 for an own prediction, 0 for the county
+  fill (flat within the county).
+- **No area grid.** NASS harvested area is not the CDL pixel area (statewide CDL is 0.94–1.07×
+  NASS), so a pixel does not stand for exactly 0.09 ha harvested. Use the pixel yields; take
+  totals from NASS or the 5′ H grid.
+- **No low/high bands at 30 m.** The conformal margin was calibrated for county-level error,
+  which anchoring removes; what is left within the county is unmeasured (Iowa has no pixel
+  truth). Scaled bounds would be centred but too wide. Within-county uncertainty is stated as
+  not quantified.
+
+`departure` -- decided by Ale
