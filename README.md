@@ -39,8 +39,8 @@ predicted at every 30 m CDL maize pixel.
 
 ## Documentation
 
-- [`docs/model.md`](docs/model.md): how the model works, and each departure from the paper.
-- [`docs/data_and_v1.md`](docs/data_and_v1.md): the data, the pipeline, the outputs, the v1 results and limits, and the next steps.
+- [`docs/model.md`](docs/model.md): the data, the pipeline, how the model works, the outputs, and the next steps.
+- [`docs/departures.md`](docs/departures.md): each departure from the paper, and each assumption.
 - [`docs/reproduce.md`](docs/reproduce.md): how to run the pipeline on your own computer.
 
 ## Layout
@@ -79,3 +79,9 @@ Then submit jobs from the repo root (`sbatch sherlock/<job>.sbatch`). Each job's
 inputs and setup. Outputs go to `$SCRATCH`, which is purged after 90 days: copy results
 somewhere durable. `read.sbatch` takes its county-year list from `data/stage2/reads.txt`, which
 is not in the repo.
+
+## License
+
+Code: [MIT](LICENSE). Data products (30 m maps, 5′ frames, the jdLUC table):
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Both are provisional until the PI
+confirms. Ma et al.'s map (CC BY-NC-SA) is used only for evaluation and is not redistributed.
