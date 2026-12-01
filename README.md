@@ -31,7 +31,7 @@ predicted at every 30 m CDL maize pixel.
   accuracy on unseen years. It stays in the code, behind switches, for later tests.
 - **Model**: a 3-seed ensemble trained on 99 Iowa counties, 2008–2023 (Landsat harmonics via
   Microsoft Planetary Computer, plus gridMET weather). The weights are on the
-  [v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0).
+  [v1.0.0 release](https://github.com/Sustainable-Solutions-Lab/crop-yield/releases/tag/v1.0.0).
 - **Within-county pattern**: r = 0.82 against Ma et al.'s published 30 m map (10 counties,
   2016 and 2018, county means removed). Agreement between two similar models, not accuracy:
   Iowa has no pixel-level truth.
@@ -41,7 +41,7 @@ predicted at every 30 m CDL maize pixel.
 ## Data
 
 The model and the data files are attached to the
-[v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0), not kept in git:
+[v1.0.0 release](https://github.com/Sustainable-Solutions-Lab/crop-yield/releases/tag/v1.0.0), not kept in git:
 
 | File | Contents |
 |---|---|

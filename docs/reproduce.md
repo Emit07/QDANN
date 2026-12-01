@@ -43,12 +43,12 @@ make it.
 ## Part 2: Make one map with the shipped model
 
 1. Download the model from the
-   [v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0) and check it:
+   [v1.0.0 release](https://github.com/Sustainable-Solutions-Lab/crop-yield/releases/tag/v1.0.0) and check it:
 
    ```bash
    mkdir -p data/models
-   curl -L -o data/models/qdann_maize.pt https://github.com/Emit07/QDANN/releases/download/v1.0.0/qdann_maize.pt
-   curl -L -o data/models/SHA256SUMS https://github.com/Emit07/QDANN/releases/download/v1.0.0/SHA256SUMS
+   curl -L -o data/models/qdann_maize.pt https://github.com/Sustainable-Solutions-Lab/crop-yield/releases/download/v1.0.0/qdann_maize.pt
+   curl -L -o data/models/SHA256SUMS https://github.com/Sustainable-Solutions-Lab/crop-yield/releases/download/v1.0.0/SHA256SUMS
    (cd data/models && grep qdann_maize.pt SHA256SUMS | sha256sum -c)
    ```
 
@@ -102,7 +102,7 @@ Part 3 has three stages:
 
 **Shortcut:** to train on the exact v1 inputs, skip this stage. Download
 `source_mpc_maize_2008_2023_l7_2021.parquet` from the
-[v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0) into `data/`, and
+[v1.0.0 release](https://github.com/Sustainable-Solutions-Lab/crop-yield/releases/tag/v1.0.0) into `data/`, and
 check it against `SHA256SUMS` as in Part 2, step 1. Then go to Part 3B.
 
 <details>

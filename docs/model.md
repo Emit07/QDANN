@@ -147,7 +147,7 @@ years. Held-out counties never go into the training, the scalers or the choice o
 The shipped model trains on all 1,526 rows three times, with the seeds 0, 1 and 2. At
 prediction, it averages the three heads for each output. The file is
 `data/models/qdann_maize.pt`. It is not in git. Download it from the
-[v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0).
+[v1.0.0 release](https://github.com/Sustainable-Solutions-Lab/crop-yield/releases/tag/v1.0.0).
 
 ## The interval
 
