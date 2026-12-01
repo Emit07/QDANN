@@ -609,7 +609,7 @@ def read_years(
     out: pathlib.Path, prefix: str, crop: str, keys: typing.Iterable[str]
 ) -> pandas.DataFrame:
     """Every year file under `out` at any depth, so a run split one county per job
-    (--out data/mpc/19/<fips>, see sherlock/sherlock.sbatch) fits as one. A county read into two
+    (--out data/mpc/19/<fips>, see sherlock/read.sbatch) fits as one. A county read into two
     of those directories would enter its fit twice, so a repeated row is an error."""
     paths = sorted(out.rglob(f"{prefix}_{crop}_[0-9][0-9][0-9][0-9].parquet"))
     long = pandas.concat([pandas.read_parquet(path) for path in paths])
@@ -741,7 +741,7 @@ def main() -> int:
         rows = []
         for fips, year in (line.split() for line in args.gate.read_text().splitlines()):
             mpc_raw = pandas.read_parquet(
-                # sherlock/sherlock.sbatch's layout, data/mpc/<state>/<county>
+                # sherlock/read.sbatch's layout, data/mpc/<state>/<county>
                 year_path(
                     out=gee.DATA_DIR / "mpc" / fips[:2] / fips,
                     crop=args.crop,

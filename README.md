@@ -10,14 +10,13 @@ The method builds on QDANN (Quantile-loss Domain Adversarial Neural Network) fro
 > Subfield-level crop yield mapping without ground truth data: A scale transfer framework.
 > *Remote Sensing of Environment* **315**, 114427. https://doi.org/10.1016/j.rse.2024.114427
 
-The authors never released their code, so this is reimplemented from the paper alone and is
-not affiliated with or endorsed by them. The full QDANN is implemented here (the `qdann`
-package, including the domain-adversarial branch and the VAE filter). The shipped model departs
-from the paper where our own tests favored it (see Status).
+Reimplemented from the paper alone (no code was released); not affiliated with the authors.
+The `qdann` package implements the full model, but the shipped model departs from it (see Status).
 
-Training uses only public-domain data (USDA NASS Quick Stats, Landsat, gridMET, USDA CDL).
-Ma et al.'s published maps (CC-BY-NC-SA 4.0) are used to evaluate the outputs, never as an
-input, the outputs carry no non-commercial restriction.
+Training uses only public-domain data (NASS, Landsat, gridMET, CDL). Ma et al.'s maps
+(CC-BY-NC-SA 4.0) are used only for evaluation, so the outputs carry no non-commercial restriction.
+
+![Predicted 30 m maize yield for Story County, Iowa, 2018](docs/example_story_2018.png)
 
 ## Status
 
@@ -42,7 +41,7 @@ predicted at every 30 m CDL maize pixel.
 |---|---|
 | `src/qdann/` | The package: labels (`nass`), features (`mpc`, `gee`, `harmonics`, `weather`, `target`), model and training (`model`, `losses`, `vae`, `train`, `tune`, `baselines`, `ablation`, `synth`), outputs (`predict`, `export`) |
 | `tests/` | Shapes, gradient signs, loss asymmetry, holdout leakage, and pipeline wiring |
-| `sherlock/` | SLURM jobs for Stanford's Sherlock cluster; submit from the repo root (`sbatch sherlock/<job>.sbatch`). The gate, extend-fit and state jobs call driver scripts under `data/`, which is kept out of the repo |
+| `sherlock/` | SLURM jobs for Stanford's Sherlock cluster: `read.sbatch` (county-mean Landsat reads) and `predict.sbatch` (30 m maps and 5′ frames). See below |
 | `config.toml` | Hyperparameters, each tagged `paper_specified` / `reasonable_assumption` / `implementation_choice` |
 
 Credentials go in `.env` (copy `.env.example`): a NASS Quick Stats key and an Earth Engine project.
@@ -56,3 +55,19 @@ uv run pytest -q
 
 Torch is pinned to the CPU build (`torch==2.9.1+cpu`) via an explicit index — the model is ~50k
 parameters and never needs a GPU.
+
+## Running on Sherlock
+
+Sherlock's glibc (2.17) is older than the torch/pyproj/rasterio wheels need, so the venv is
+built and run inside a container. Once, on a login node, from the repo root:
+
+```bash
+apptainer pull py.sif docker://ghcr.io/astral-sh/uv:python3.14-bookworm
+apptainer exec py.sif uv sync --frozen
+apptainer exec py.sif uv run --no-sync python -c "from qdann import mpc; mpc.state_counties('19')"  # caches county shapes
+```
+
+Then submit jobs from the repo root (`sbatch sherlock/<job>.sbatch`). Each job's header lists its
+inputs and setup. Outputs go to `$SCRATCH`, which is purged after 90 days: copy results
+somewhere durable. `read.sbatch` takes its county-year list from `data/stage2/reads.txt`, which
+is not in the repo.

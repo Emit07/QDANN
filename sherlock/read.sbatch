@@ -1,12 +1,12 @@
 #!/bin/bash
-# Stage 2 (.claude/notes/yield_layer_plan.md): MPC county means for KS/MO/SD, 2008-2023, only the
-# county-years with a NASS label (data/stage2/reads.txt, written by data/stage2/build.py),
-# one array task per labelled county, county means only (no target pixels). Same
-# container, venv and resume rule as sherlock/sherlock_extend.sbatch: a task skips years on disk,
-# so resubmitting the same array reruns only what is missing.
+# MPC county means (Landsat green/NIR series) for a list of county-years, one array task per
+# county, county means only (no target pixels). Used for Stage 2 (KS/MO/SD, 2008-2023).
+# The list is data/stage2/reads.txt, one line per county: "<fips> <year range> ...", only
+# the county-years with a NASS label. A task skips years already on disk, so resubmitting
+# the same array reruns only what is missing.
 #
-# Landsat 7 out after 2021 (AMBIGUITIES #30), as in the reads behind
-# source_mpc_maize_2008_2023_l7_2021.parquet: 2008-2021 read as the 2008-2018 Iowa reads did.
+# Landsat 7 out after 2021 (AMBIGUITIES #30), as in the reads behind the shipped Iowa table
+# (source_mpc_maize_2008_2023_l7_2021.parquet).
 # %50 caps the MPC readers at 50 in all. Iowa ran at 25, a number never measured against
 # MPC's throttling: grep the first logs for 429 and timeouts, and if they show up, lower the
 # cap with `scontrol update ArrayTaskThrottle=25 JobId=<job>`.
@@ -19,7 +19,7 @@
 #   # data/ is not in git: copy the laptop's list into the same place
 #   scp data/stage2/reads.txt <sherlock>:<repo>/data/stage2/
 #   n=$(wc -l < data/stage2/reads.txt)
-#   mkdir -p logs && sbatch --array=0-$((n - 1))%50 sherlock/sherlock_state.sbatch
+#   mkdir -p logs && sbatch --array=0-$((n - 1))%50 sherlock/read.sbatch
 #
 # Afterwards: grep logs/state_*.out for "skipping unreadable scene", copy
 # $SCRATCH/qdann/mpc_l7_2021/{20,29,46} to the laptop's data/mpc_l7_2021/, and run
