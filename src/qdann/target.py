@@ -37,7 +37,7 @@ PER_COUNTY = 50
 # harmonic's b3 has SD 0.482 against 0.217 in its best-observed 500 -- 2.2x the spread, all
 # of it fit noise. Unfiltered, that noise would enter the target's feature variance and the
 # adversarial branch would spend itself removing it instead of the aggregation shift.
-# AMBIGUITIES.md #18
+# .claude/AMBIGUITIES.md #18
 MIN_OBSERVATIONS = 20
 # printed by --from-csv so the floor above is chosen against the retained fraction, not
 # against this file
@@ -103,7 +103,7 @@ def point_values(
 ) -> ee.FeatureCollection:
     """Green and NIR at each point on each date: the pixel twin of `gee.county_means`.
 
-    No mean, so Eq. 1's ordering question (AMBIGUITIES.md #14) does not arise here; GCVI is
+    No mean, so Eq. 1's ordering question (.claude/AMBIGUITIES.md #14) does not arise here; GCVI is
     formed from the pixel's own two bands in `gee.clean`, exactly as for a county.
     """
 
@@ -254,7 +254,7 @@ def weather_values(
 ) -> ee.FeatureCollection:
     """The twenty gridMET features at each point: `weather.county_means` without the mean.
 
-    SPEC.md section 1 has the paper resampling gridMET to 30 m for the subfield leg. Read at
+    .claude/SPEC.md section 1 has the paper resampling gridMET to 30 m for the subfield leg. Read at
     gridMET's own scale a point simply takes its containing cell's value, which is the same
     number the upsample would have produced, without materializing a 4 km grid at 30 m.
     """
@@ -333,7 +333,7 @@ def read_csvs(path: pathlib.Path, crop: str) -> pandas.DataFrame:
 
 
 def retained(long: pandas.DataFrame) -> pandas.DataFrame:
-    """The fraction of pixel-years each candidate floor would keep. AMBIGUITIES.md #18."""
+    """The fraction of pixel-years each candidate floor would keep. .claude/AMBIGUITIES.md #18."""
     counts = long.groupby(list(KEY_COLUMNS)).size()
     return pandas.DataFrame(
         {

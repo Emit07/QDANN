@@ -1,8 +1,8 @@
 #!/bin/bash
-# Stage 2 (notes/yield_layer_plan.md): MPC county means for KS/MO/SD, 2008-2023, only the
+# Stage 2 (.claude/notes/yield_layer_plan.md): MPC county means for KS/MO/SD, 2008-2023, only the
 # county-years with a NASS label (data/stage2/reads.txt, written by data/stage2/build.py),
 # one array task per labelled county, county means only (no target pixels). Same
-# container, venv and resume rule as sherlock_extend.sbatch: a task skips years on disk,
+# container, venv and resume rule as sherlock/sherlock_extend.sbatch: a task skips years on disk,
 # so resubmitting the same array reruns only what is missing.
 #
 # Landsat 7 out after 2021 (AMBIGUITIES #30), as in the reads behind
@@ -19,7 +19,7 @@
 #   # data/ is not in git: copy the laptop's list into the same place
 #   scp data/stage2/reads.txt <sherlock>:<repo>/data/stage2/
 #   n=$(wc -l < data/stage2/reads.txt)
-#   mkdir -p logs && sbatch --array=0-$((n - 1))%50 sherlock_state.sbatch
+#   mkdir -p logs && sbatch --array=0-$((n - 1))%50 sherlock/sherlock_state.sbatch
 #
 # Afterwards: grep logs/state_*.out for "skipping unreadable scene", copy
 # $SCRATCH/qdann/mpc_l7_2021/{20,29,46} to the laptop's data/mpc_l7_2021/, and run

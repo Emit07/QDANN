@@ -7,7 +7,7 @@
 # features (~80 MB) and the json. About 130 GB in all; copy the COGs and jsons somewhere
 # durable once the frames are built ($SCRATCH purges files unmodified for 90 days).
 #
-# Once, on a login node, after sherlock.sbatch's container setup:
+# Once, on a login node, after sherlock/sherlock.sbatch's container setup:
 #   scp data/models/qdann_maize.pt data/nass_maize.parquet from the laptop into data/
 #   the frames step's NASS totals: fetch them once on the laptop (`predict.nass_totals`) and
 #   copy nass_totals_maize_19.parquet into $SCRATCH/qdann/predict/: no API key on Sherlock
@@ -22,7 +22,7 @@
 #   CDL for 2022-2023 comes from CropScape's state files, data/cdl/CDL_{2022,2023}_19.tif:
 #   copy them in too, or the tasks each download them.
 #
-#   mkdir -p logs && jid=$(sbatch --parsable --dependency=afterok:$g sherlock_predict.sbatch)
+#   mkdir -p logs && jid=$(sbatch --parsable --dependency=afterok:$g sherlock/sherlock_predict.sbatch)
 #   sbatch --dependency=afterok:$jid --job-name=qdann-frames --mem=8G --time=2:00:00 \
 #     --output=logs/frames.out --wrap 'for y in $(seq 2008 2023); do apptainer exec py.sif \
 #     .venv/bin/python -m qdann.predict --crop maize --year $y --out $SCRATCH/qdann/predict \

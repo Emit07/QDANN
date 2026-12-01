@@ -1,8 +1,8 @@
-"""Checks on the QDANN components, run against SPEC.md rather than against the paper.
+"""Checks on the QDANN components, run against .claude/SPEC.md rather than against the paper.
 
 Two of these guard discrepancies in the publication: test_pinball_asymmetry guards the
-swapped branches of Eq. 6 (AMBIGUITIES.md #1) and test_gradient_reversal_flips_only_the
-_extractor guards the sign convention of Eq. 3 (AMBIGUITIES.md #10). Both failures train
+swapped branches of Eq. 6 (.claude/AMBIGUITIES.md #1) and test_gradient_reversal_flips_only_the
+_extractor guards the sign convention of Eq. 3 (.claude/AMBIGUITIES.md #10). Both failures train
 and converge normally, so nothing else would catch them.
 """
 
@@ -41,7 +41,7 @@ def _overfit(seed: int, n: int = 50, steps: int = 400) -> float:
 
 def test_shapes_and_depth() -> None:
     model = QDANN()
-    # Section 3.1's "total depth of ten" is G_f -> G_y (AMBIGUITIES.md #9)
+    # Section 3.1's "total depth of ten" is G_f -> G_y (.claude/AMBIGUITIES.md #9)
     assert _linear_count(model.features) == 6
     assert _linear_count(model.yield_head) == 4
     assert _linear_count(model.discriminator) == 4
@@ -85,7 +85,7 @@ def test_gradient_reversal_flips_only_the_extractor() -> None:
 def test_pinball_asymmetry(q: float, over_cost: float, under_cost: float) -> None:
     """Fig. 6: against y = 10, a prediction of 20 costs what the caption says it costs.
 
-    Eq. 6 as printed gives the transpose of this. AMBIGUITIES.md #1.
+    Eq. 6 as printed gives the transpose of this. .claude/AMBIGUITIES.md #1.
     """
     y = torch.tensor([10.0])
     assert pinball(y=y, yhat=torch.tensor([20.0]), q=q) == pytest.approx(over_cost)

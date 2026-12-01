@@ -1,7 +1,7 @@
 """The VAE data filter: which source county-years look like the target domain.
 
 Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 3.2 and Eqs. 12-16. See
-SPEC.md section 6.
+.claude/SPEC.md section 6.
 
 Trained on the *target* feature vectors, then run over the *source* ones: a county-year the
 VAE cannot reconstruct is a county-year unlike anything in the target domain, and Wang et al.
@@ -9,7 +9,7 @@ VAE cannot reconstruct is a county-year unlike anything in the target domain, an
 by 1/L_i (Eq. 16), which `train.fit` passes through to `losses.quantile_loss`.
 
 The VAE is trained on its own, before QDANN, and never sees the yield loss.
-AMBIGUITIES.md #21.
+.claude/AMBIGUITIES.md #21.
 """
 
 import torch
@@ -19,7 +19,7 @@ from qdann.model import _stack
 
 
 class VAE(nn.Module):
-    """Encoder to a Gaussian latent, decoder back to the 27 features. AMBIGUITIES.md #5."""
+    """Encoder to a Gaussian latent, decoder back to the 27 features. .claude/AMBIGUITIES.md #5."""
 
     def __init__(
         self,

@@ -1,6 +1,6 @@
 """Harmonic regression over a GCVI time series.
 
-Ma et al., Remote Sensing of Environment 315 (2024) 114427, Equation 2. See SPEC.md
+Ma et al., Remote Sensing of Environment 315 (2024) 114427, Equation 2. See .claude/SPEC.md
 section 1. The seven coefficients returned here are the satellite half of the feature
 vector, and are computed identically for a county-year and for a pixel-year: the two
 differ only in the spatial support the series was reduced over.

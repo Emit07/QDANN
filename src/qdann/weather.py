@@ -1,6 +1,6 @@
 """County-level monthly weather from gridMET, and the joined source table.
 
-Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 2.3. See SPEC.md
+Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 2.3. See .claude/SPEC.md
 section 1. Produces the twenty weather features of every source-domain sample, then joins
 them to the seven satellite features and the NASS labels.
 
@@ -107,7 +107,7 @@ def county_means(
 ) -> ee.FeatureCollection:
     """The twenty features per county, reduced at gridMET's own ~4638 m scale.
 
-    SPEC.md section 1 records the paper resampling gridMET to 30 m, which is what the
+    .claude/SPEC.md section 1 records the paper resampling gridMET to 30 m, which is what the
     subfield samples need -- each pixel takes its 4 km cell's value. A county mean is the
     same quantity either way, so it is taken natively rather than off an upsampled grid.
     """

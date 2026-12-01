@@ -101,7 +101,7 @@ def fit(
 
     `interval_weight` > 0 adds q10/q90 outputs trained on plain pinball losses, scaled by
     it; Eq. 7 and Eqs. 8-11 still act on output 0 alone. 0 is the paper's model, bit for
-    bit. AMBIGUITIES.md #23
+    bit. .claude/AMBIGUITIES.md #23
     """
     torch.manual_seed(seed)
     # one thread: as fast as more at these sizes, and a seed's result otherwise depends
@@ -136,7 +136,7 @@ def fit(
             x, n = source_x[batch], len(batch)
             if target_x is not None:
                 # one mixed batch, so the discriminator cannot separate the domains on
-                # per-domain normalization statistics (AMBIGUITIES.md #6)
+                # per-domain normalization statistics (.claude/AMBIGUITIES.md #6)
                 pick = torch.randint(len(target_x), (n,)) if draw is None else draw(batch)
                 x = torch.cat([x, target_x[pick]])
             yhat, logit, bounds = model(x)
@@ -283,7 +283,7 @@ def standardize(
     The target domain is scaled on the source's statistics rather than its own: pooled
     scaling would partly align the two domains before G_f ever saw them, and the
     adversarial branch would get credit for work the scaler had already done.
-    AMBIGUITIES.md #4.
+    .claude/AMBIGUITIES.md #4.
 
     `synth.make_domains` standardizes over the whole source set, which is right there --
     the shift has to survive into the model -- and leaks the holdout here.
@@ -301,7 +301,7 @@ def domain_accuracy(
     """How often G_d names the right domain, over an equal number of rows from each.
 
     0.5 is the number the adversarial branch is trying to reach: G_f has made the two
-    domains indistinguishable. 1.0 that will not come down is AMBIGUITIES.md #6's symptom
+    domains indistinguishable. 1.0 that will not come down is .claude/AMBIGUITIES.md #6's symptom
     and the suspect is BatchNorm, not the loss; 0.5 from the first epoch means the domains
     were never separable, which is a fault in the feature tables rather than in training.
     """
@@ -435,7 +435,7 @@ def evaluate(
     # the pinball gradient is bounded and Adam normalizes it, so the yield head's output
     # moves about one learning rate per step -- reaching an 11 t/ha intercept from zero
     # would take ~10k steps. The loss is scale-equivariant, so standardizing the label on
-    # the training counties changes nothing but that walk. AMBIGUITIES.md #17
+    # the training counties changes nothing but that walk. .claude/AMBIGUITIES.md #17
     mean, std = train[weather.LABEL_COLUMN].mean(), train[weather.LABEL_COLUMN].std()
     train_y, test_y = (
         torch.tensor(frame[weather.LABEL_COLUMN].to_numpy(), dtype=torch.float32)
@@ -578,7 +578,7 @@ def main() -> int:
         "--dropout",
         type=float,
         default=DROPOUT,
-        help="0.5 is the paper's setting (AMBIGUITIES.md #24)",
+        help="0.5 is the paper's setting (.claude/AMBIGUITIES.md #24)",
     )
     parser.add_argument(
         "--target",

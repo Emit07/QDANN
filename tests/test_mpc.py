@@ -1,6 +1,6 @@
 """Checks on the Planetary Computer leg that run without the network.
 
-The reads themselves are checked against Earth Engine county-years (AMBIGUITIES.md,
+The reads themselves are checked against Earth Engine county-years (.claude/AMBIGUITIES.md,
 the MPC plan). What is pinned here is everything that would corrupt the means silently:
 which pixels count as clear, which scene wins a same-day overlap, the grid the county is
 read on, which pixels are the county's, and what a warp does across UTM zones.

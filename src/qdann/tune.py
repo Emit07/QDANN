@@ -1,4 +1,4 @@
-"""Stage 0 of notes/yield_layer_plan.md: pick the head's dropout and epochs, then score it.
+"""Stage 0 of .claude/notes/yield_layer_plan.md: pick the head's dropout and epochs, then score it.
 
   uv run python -m qdann.tune --crop maize --source data/source_mpc_maize.parquet
 

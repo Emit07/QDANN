@@ -18,7 +18,7 @@ is named *_mpc_*.
 Two differences from `gee` are deliberate. Earth Engine reduces on the date mosaic's
 default EPSG:4326 grid, resampling both Landsat and CDL; here each county is read on its
 own UTM zone's Landsat grid, so a pixel is the one Landsat measured. And each row keeps
-n_clear and n_crop, the counts behind the mean, which AMBIGUITIES.md #20's clear-fraction
+n_clear and n_crop, the counts behind the mean, which .claude/AMBIGUITIES.md #20's clear-fraction
 rule needs and Earth Engine never returned.
 """
 
@@ -381,7 +381,7 @@ def sample(
     """Band 1 at the pixel containing each point, `fill(src)` off the raster.
 
     The pixel Landsat measured, never a resampled neighbour: Earth Engine's sampleRegions
-    read one about 40% of the time (AMBIGUITIES.md #19). A point on a pixel edge is the
+    read one about 40% of the time (.claude/AMBIGUITIES.md #19). A point on a pixel edge is the
     pixel to its east or south, as `rowcol` floors.
     """
     xs, ys = rasterio.warp.transform("EPSG:4326", src.crs, lon, lat)
@@ -485,7 +485,7 @@ def date_means(
                     "n_crop": int(crop.sum()),
                 }
             )
-        # no CDL mask: the points were drawn on that year's crop pixels (AMBIGUITIES.md #19)
+        # no CDL mask: the points were drawn on that year's crop pixels (.claude/AMBIGUITIES.md #19)
         green, nir = mosaic(
             reflectance(
                 *pool.map(lambda src: sample(src, points["lon"], points["lat"]), bands)
@@ -595,7 +595,7 @@ def target_path(out: pathlib.Path, crop: str, year: int) -> pathlib.Path:
 
 
 def points(crop: str, year: int, fips: typing.Iterable[str]) -> pandas.DataFrame:
-    """The target pixels Earth Engine drew (AMBIGUITIES.md #19), stored with their weather,
+    """The target pixels Earth Engine drew (.claude/AMBIGUITIES.md #19), stored with their weather,
     so every pixel read here still finds its weather row in `target.join`."""
     stored = pandas.read_parquet(
         gee.DATA_DIR / f"gridmet_target_{crop}.parquet",
@@ -609,7 +609,7 @@ def read_years(
     out: pathlib.Path, prefix: str, crop: str, keys: typing.Iterable[str]
 ) -> pandas.DataFrame:
     """Every year file under `out` at any depth, so a run split one county per job
-    (--out data/mpc/19/<fips>, see sherlock.sbatch) fits as one. A county read into two
+    (--out data/mpc/19/<fips>, see sherlock/sherlock.sbatch) fits as one. A county read into two
     of those directories would enter its fit twice, so a repeated row is an error."""
     paths = sorted(out.rglob(f"{prefix}_{crop}_[0-9][0-9][0-9][0-9].parquet"))
     long = pandas.concat([pandas.read_parquet(path) for path in paths])
@@ -617,7 +617,7 @@ def read_years(
     return long
 
 
-# AMBIGUITIES.md #20: a county-date under this clear fraction is a mean over a sliver, not
+# .claude/AMBIGUITIES.md #20: a county-date under this clear fraction is a mean over a sliver, not
 # the county, so the fit drops it and the gate forgives the two grids disagreeing on it
 SLIVER = 0.05
 
@@ -741,7 +741,7 @@ def main() -> int:
         rows = []
         for fips, year in (line.split() for line in args.gate.read_text().splitlines()):
             mpc_raw = pandas.read_parquet(
-                # sherlock.sbatch's layout, data/mpc/<state>/<county>
+                # sherlock/sherlock.sbatch's layout, data/mpc/<state>/<county>
                 year_path(
                     out=gee.DATA_DIR / "mpc" / fips[:2] / fips,
                     crop=args.crop,

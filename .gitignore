@@ -9,11 +9,8 @@ wheels/
 # Virtual environments
 .venv
 
-# Data and artifacts; driver scripts under data/ are tracked
-data/**
-!data/**/
-!data/**/*.py
-!data/**/*.sh
+# Data, artifacts and experiment scripts: local only
+data/
 *.parquet
 *.csv
 *.pt
@@ -27,3 +24,6 @@ data/**
 # SLURM job output
 logs/
 py.sif
+
+# Claude Code config, notes and docs: local only
+.claude/

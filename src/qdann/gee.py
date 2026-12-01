@@ -1,6 +1,6 @@
 """County-level GCVI harmonics from Landsat Collection 2, via Earth Engine.
 
-Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 2.2. See SPEC.md
+Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 2.2. See .claude/SPEC.md
 section 1. Produces the seven satellite features of every source-domain sample.
 
 The reduction is written once and retrieved two ways, because the interactive path cannot
@@ -32,7 +32,7 @@ COUNTIES = "TIGER/2018/Counties"
 CDL = "USDA/NASS/CDL"
 # single-crop codes only: the double-crop classes (26 winter wheat/soybeans, 225 winter
 # wheat/corn, 236 winter wheat/sorghum, 238 winter wheat/cotton) are negligible for Corn
-# Belt maize but common for Kansas and Oklahoma wheat. AMBIGUITIES.md #15
+# Belt maize but common for Kansas and Oklahoma wheat. .claude/AMBIGUITIES.md #15
 CROP_TO_CDL_CODE = {"maize": 1, "soybean": 5, "winter_wheat": 24}
 
 # green and NIR move between sensors, so each is renamed before the collections are merged
@@ -61,7 +61,7 @@ def window(crop: str, year: int) -> tuple[str, str]:
     """The crop's observation window as [start, end), which Eq. 2 normalizes t over.
 
     Winter wheat is sown in the autumn of the preceding year, so its window straddles two
-    calendar years while its CDL year stays the harvest year. SPEC.md section 1.
+    calendar years while its CDL year stays the harvest year. .claude/SPEC.md section 1.
     """
     if crop == "winter_wheat":
         return f"{year - 1}-09-01", f"{year}-09-01"
@@ -141,7 +141,7 @@ def county_means(
 
     Section 2.2 asks for the mean reflectance of each band and computes GCVI afterwards.
     GCVI is a ratio, so mean(NIR)/mean(green) - 1 is not mean(NIR/green - 1) and the order
-    is not interchangeable. AMBIGUITIES.md #14.
+    is not interchangeable. .claude/AMBIGUITIES.md #14.
     """
 
     def per_image(element: ee.ComputedObject) -> ee.FeatureCollection:

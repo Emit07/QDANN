@@ -1,4 +1,4 @@
-"""Stage 1 of notes/yield_layer_plan.md: yield at every crop pixel of a county-year.
+"""Stage 1 of .claude/notes/yield_layer_plan.md: yield at every crop pixel of a county-year.
 
   uv run python -m qdann.predict --crop maize --year 2018 --county 19169 19015
   uv run python -m qdann.predict --crop maize --year 2018 --county 19169 --no-frames  # Sherlock task

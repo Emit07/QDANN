@@ -14,44 +14,33 @@ non-commercial restriction.
 
 ## Status
 
-Model and pipeline implemented; the source domain is built and scored, the target domain is
-not finished.
+Iowa maize v1 is built: annual production and harvested area, 2008–2023, on the lab's 5′ frame,
+predicted at every 30 m CDL maize pixel.
 
-- **Source table**: `data/source_maize.parquet`, 99 Iowa counties, 2008-2018, 27 features.
-- **County holdout**: mean R2 0.640 over five seeds, +0.172 over a per-year mean. Numbers and
-  their caveats in [`notes/county_holdout_scores.md`](notes/county_holdout_scores.md).
-- **Adversarial branch**: verified end to end on a synthetic domain shift with known target
-  labels; on real pixels it awaits the target feature table (`data/gridmet_target_maize.parquet`
-  is the weather leg only, the GCVI leg is an unrun Earth Engine job).
-- **Not yet**: trained weights, subfield yield maps, crops other than maize.
+- **Model**: a 3-seed ensemble of the yield head trained on 99 Iowa counties, 2008–2023
+  (MPC Landsat harmonics + gridMET), domain adaptation off. Weights are not in the repo.
+- **Within-county pattern**: r = 0.82 against Ma et al.'s published 30 m map (10 counties,
+  2016 and 2018, county means removed). Agreement between two similar models, not accuracy:
+  Iowa has no pixel-level truth.
+- **County level**: the anchored layer sums to NASS production per county exactly.
+- **Not yet**: states outside Iowa, crops other than maize.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `SPEC.md` | Every equation and architectural claim in the paper, transcribed to pseudocode with section references |
-| `AMBIGUITIES.md` | Details the paper leaves unspecified, what was assumed, and expected impact |
-| `config.toml` | Hyperparameters, each tagged `paper_specified` / `reasonable_assumption` / `implementation_choice` |
-| `notes/` | Measured results, with what each table does and does not support |
-| `src/qdann/nass.py` | County-year yields from USDA NASS Quick Stats: the source labels |
-| `src/qdann/gee.py` | County GCVI composites from Landsat Collection 2, via Earth Engine |
-| `src/qdann/harmonics.py` | Harmonic regression over a GCVI series (Eq. 2) |
-| `src/qdann/weather.py` | Monthly gridMET weather, and the joined source table |
-| `src/qdann/target.py` | The unlabeled target domain: CDL-masked crop pixels |
-| `src/qdann/model.py` | Feature extractor, yield predictor, domain discriminator, gradient reversal |
-| `src/qdann/losses.py` | Quantile and domain losses, and the quantile reweighting (Eqs. 5-11, 16) |
-| `src/qdann/vae.py` | The VAE data filter (Eqs. 12-16) |
-| `src/qdann/train.py` | Training loop, county holdout, scoring, CLI |
-| `src/qdann/baselines.py` | Ridge, random forest, and plain DNN comparisons (Section 4.2) |
-| `src/qdann/ablation.py` | The component ablation of Fig. 16 |
-| `src/qdann/synth.py` | Synthetic domain shift with known target labels, to check QDANN end to end |
+| `src/qdann/` | The package: labels (`nass`), features (`mpc`, `gee`, `harmonics`, `weather`, `target`), model and training (`model`, `losses`, `vae`, `train`, `tune`, `baselines`, `ablation`, `synth`), outputs (`predict`, `export`) |
 | `tests/` | Shapes, gradient signs, loss asymmetry, holdout leakage, and pipeline wiring |
+| `sherlock/` | SLURM jobs for Stanford's Sherlock cluster; submit from the repo root (`sbatch sherlock/<job>.sbatch`). The gate, extend-fit and state jobs call driver scripts under `data/`, which is kept out of the repo |
+| `config.toml` | Hyperparameters, each tagged `paper_specified` / `reasonable_assumption` / `implementation_choice` |
+
+Credentials go in `.env` (copy `.env.example`): a NASS Quick Stats key and an Earth Engine project.
 
 ## Development
 
 ```bash
 uv sync
-uv run pytest -v
+uv run pytest -q
 ```
 
 Torch is pinned to the CPU build (`torch==2.9.1+cpu`) via an explicit index — the model is ~50k

@@ -1,10 +1,10 @@
 #!/bin/bash
-# Eq. 2 over every county directory sherlock.sbatch read: writes gcvi_mpc_maize.parquet and
+# Eq. 2 over every county directory sherlock/sherlock.sbatch read: writes gcvi_mpc_maize.parquet and
 # gcvi_target_mpc_maize.parquet under $SCRATCH/qdann/mpc/19. Chain it after the read array so it
 # starts only once every county succeeded:
 #
-#   jid=$(sbatch --parsable sherlock.sbatch)
-#   sbatch --dependency=afterok:$jid sherlock_fit.sbatch
+#   jid=$(sbatch --parsable sherlock/sherlock.sbatch)
+#   sbatch --dependency=afterok:$jid sherlock/sherlock_fit.sbatch
 #
 #SBATCH --job-name=qdann-fit
 #SBATCH --partition=normal,owners

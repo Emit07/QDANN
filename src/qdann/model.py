@@ -1,6 +1,6 @@
 """QDANN architecture: feature extractor, yield predictor, domain discriminator.
 
-Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 3.1. See SPEC.md
+Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 3.1. See .claude/SPEC.md
 section 5 for the architecture statement this is built from.
 """
 
@@ -9,7 +9,7 @@ import itertools
 import torch
 from torch import nn
 
-# the paper's 0.5 underfits ~860 county rows; picked on an inner split, AMBIGUITIES.md #24
+# the paper's 0.5 underfits ~860 county rows; picked on an inner split, .claude/AMBIGUITIES.md #24
 DROPOUT = 0.1
 
 
@@ -18,7 +18,7 @@ class GradientReversal(torch.autograd.Function):
 
     Ganin et al. (2016). This is how Eq. 3's minus sign is realized: one backward pass
     trains G_d to minimize the domain loss while G_f maximizes it. Applying the minus to
-    the loss directly would make G_d maximize its own loss as well. AMBIGUITIES.md #10.
+    the loss directly would make G_d maximize its own loss as well. .claude/AMBIGUITIES.md #10.
     """
 
     @staticmethod
@@ -63,7 +63,7 @@ class QDANN(nn.Module):
     Layer counts follow Section 3.1's "total depth of ten": G_f is one input layer, four
     hidden layers and one output layer (six Linear); G_y and G_d are one input layer, two
     hidden layers and one output layer (four Linear each). G_f -> G_y is ten.
-    AMBIGUITIES.md #9.
+    .claude/AMBIGUITIES.md #9.
     """
 
     def __init__(
@@ -80,7 +80,7 @@ class QDANN(nn.Module):
         super().__init__()
         self.lambda_ = lambda_
         # ReLU on the 32-d bottleneck: without it G_f's output layer and each head's input
-        # layer compose into a single linear map. AMBIGUITIES.md #12
+        # layer compose into a single linear map. .claude/AMBIGUITIES.md #12
         self.features = _stack(
             [n_features, *[hidden] * (1 + n_feature_hidden), feature_out],
             dropout=dropout,
@@ -89,7 +89,7 @@ class QDANN(nn.Module):
         head_sizes = [feature_out, *[hidden] * (1 + n_head_hidden)]
         # `intervals` adds q10 and q90 as outputs 1 and 2 of the last Linear; output 0
         # stays Eq. 7's point estimate. Off, the head and its init are the paper's.
-        # AMBIGUITIES.md #23
+        # .claude/AMBIGUITIES.md #23
         self.yield_head = _stack(
             [*head_sizes, 3 if intervals else 1], dropout=dropout, activate_last=False
         )

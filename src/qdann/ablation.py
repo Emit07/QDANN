@@ -1,7 +1,7 @@
 """The component ablation of Fig. 16: what each of QDANN's three parts is worth.
 
 Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 4.4 and Fig. 16. See
-SPEC.md section 8.
+.claude/SPEC.md section 8.
 
   uv run python -c "from qdann import ablation, weather; \
 d = weather.DATA_DIR; \

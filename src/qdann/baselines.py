@@ -1,13 +1,13 @@
 """The comparison models of Section 4.2: ridge regression, random forest, and a plain DNN.
 
-Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 4.2. See SPEC.md
+Ma et al., Remote Sensing of Environment 315 (2024) 114427, Section 4.2. See .claude/SPEC.md
 section 7. All three read the same 27 features as QDANN and none of them sees the target
 domain: what they measure is how much of QDANN's accuracy comes from the features alone.
 
   uv run python -m qdann.baselines --crop maize --epochs 1000
 
 SCYM, the fourth comparison in the paper, is a published third-party product rather than a
-model this repo trains -- AMBIGUITIES.md #22.
+model this repo trains -- .claude/AMBIGUITIES.md #22.
 """
 
 import argparse
@@ -55,7 +55,7 @@ def evaluate(
 
     The split, the feature columns and the standardization are `train`'s own, not a second
     set: a baseline scored on a different fold would look like a fair comparison and not be
-    one. Ridge and the forest fit the raw label -- AMBIGUITIES.md #17's standardization is
+    one. Ridge and the forest fit the raw label -- .claude/AMBIGUITIES.md #17's standardization is
     about the pinball gradient's walk, and sklearn does not take that walk.
     """
     features = train.feature_columns(table)

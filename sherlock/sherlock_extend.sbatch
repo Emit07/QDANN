@@ -1,7 +1,7 @@
 #!/bin/bash
-# Extend the source table to 2019-2023 (notes/yield_layer_plan.md, Step 7 "Decided"):
+# Extend the source table to 2019-2023 (.claude/notes/yield_layer_plan.md, Step 7 "Decided"):
 # MPC county means for every Iowa county, one array task per county, county means only (no
-# target pixels). Same container and venv as sherlock.sbatch. Resumes by skipping years on
+# target pixels). Same container and venv as sherlock/sherlock.sbatch. Resumes by skipping years on
 # disk, so resubmitting the same array reruns only what is missing.
 #
 # Reads go to their own directory, so the 2008-2018 reads under mpc/19 are never refitted
@@ -21,8 +21,8 @@
 # Landsat 7 is left out from 2022 (AMBIGUITIES #30, Ale 2026-11-26). It must be chosen
 # before the read, as on shared dates its pixels are mosaicked with Landsat 8/9's. To keep
 # it (the paper's reader), `export L7_LAST=all` before both sbatch calls.
-#   mkdir -p logs && jid=$(sbatch --parsable sherlock_extend.sbatch)
-#   sbatch --dependency=afterok:$jid sherlock_extend_fit.sbatch
+#   mkdir -p logs && jid=$(sbatch --parsable sherlock/sherlock_extend.sbatch)
+#   sbatch --dependency=afterok:$jid sherlock/sherlock_extend_fit.sbatch
 #
 # afterok: if any task fails, the fit job waits forever. Resubmit the array, then cancel
 # the fit job and resubmit it against the new array's id.

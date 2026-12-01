@@ -1,7 +1,7 @@
 """Yield and domain losses for QDANN.
 
 Ma et al., Remote Sensing of Environment 315 (2024) 114427, Equations 5-11 and 16. See
-SPEC.md section 4.
+.claude/SPEC.md section 4.
 """
 
 import math
@@ -18,7 +18,7 @@ def pinball(y: torch.Tensor, yhat: torch.Tensor, q: float) -> torch.Tensor:
 
     Overestimation costs (1-q)|err| and underestimation q|err|, which is the reverse of
     Eq. 6 as printed. Section 3.1, the caption of Fig. 6 and the standard form of the loss
-    all agree on this direction and the equation alone does not. AMBIGUITIES.md #1.
+    all agree on this direction and the equation alone does not. .claude/AMBIGUITIES.md #1.
     """
     err = y - yhat
     return torch.maximum(q * err, (q - 1) * err)
@@ -34,7 +34,7 @@ def quantile_loss(
 
     `sample_weights` carries the VAE filter's 1/L_i (Eq. 16), which is printed as an
     unnormalized sum; reducing by a weighted mean keeps the yield term commensurate with
-    the domain term of Eq. 5, which lambda = 1 assumes. AMBIGUITIES.md #11.
+    the domain term of Eq. 5, which lambda = 1 assumes. .claude/AMBIGUITIES.md #11.
     """
     per_sample = sum(w * pinball(y=y, yhat=yhat, q=q) for q, w in weights.items())
     return _reduce(per_sample, sample_weights)

@@ -41,7 +41,7 @@ def make_domains(
     weights = torch.randn(N_SIGNAL, generator=generator)
     source_x, source_y = sample(count=n, spurious=True)
     target_x, target_y = sample(count=n, spurious=False)
-    # standardized on source alone, so the shift survives into the model (AMBIGUITIES.md #4)
+    # standardized on source alone, so the shift survives into the model (.claude/AMBIGUITIES.md #4)
     mean, std = source_x.mean(dim=0), source_x.std(dim=0)
     return (source_x - mean) / std, source_y, (target_x - mean) / std, target_y
 

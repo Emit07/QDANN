@@ -1,11 +1,11 @@
 # QDANN hyperparameters, each tagged with where the value comes from.
 #
-#   paper_specified       stated outright in Ma et al. (2024); see SPEC.md for the section
+#   paper_specified       stated outright in Ma et al. (2024); see .claude/SPEC.md for the section
 #   reasonable_assumption the paper is silent and this is a defensible default
 #   implementation_choice we knowingly diverge, or the paper's setup has no public equivalent
 #
 # Read with stdlib tomllib. Every reasonable_assumption and implementation_choice has an
-# entry in AMBIGUITIES.md giving the expected direction of impact.
+# entry in .claude/AMBIGUITIES.md giving the expected direction of impact.
 
 [model]
 n_features     = { value = 27, src = "paper_specified" }              # 7 harmonic + 20 weather, SPEC 1
@@ -36,7 +36,7 @@ target_sample_unit = { value = "pixel", src = "implementation_choice" }  # paper
                                                                         # boundaries; no public equivalent
 
 [vae]
-# Eqs. 12-16. Architecture is never given; see AMBIGUITIES.md #5.
+# Eqs. 12-16. Architecture is never given; see .claude/AMBIGUITIES.md #5.
 latent_dim    = { value = 8, src = "reasonable_assumption" }
 hidden        = { value = [64, 32], src = "reasonable_assumption" }
 loss_reduction = { value = "weighted_mean", src = "implementation_choice" }  # Eq. 16 prints an
