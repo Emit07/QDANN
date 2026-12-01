@@ -37,6 +37,12 @@ predicted at every 30 m CDL maize pixel.
 - **County level**: the anchored layer sums to NASS production per county exactly.
 - **Not yet**: states outside Iowa, crops other than maize.
 
+## Documentation
+
+- [`docs/model.md`](docs/model.md): how the model works, and each departure from the paper.
+- [`docs/data_and_v1.md`](docs/data_and_v1.md): the data, the pipeline, the outputs, the v1 results and limits, and the next steps.
+- [`docs/reproduce.md`](docs/reproduce.md): how to run the pipeline on your own computer.
+
 ## Layout
 
 | Path | Contents |
