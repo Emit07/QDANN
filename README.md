@@ -16,7 +16,9 @@ The `qdann` package implements the full model, but the shipped model departs fro
 Training uses only public-domain data (NASS, Landsat, gridMET, CDL). Ma et al.'s maps
 (CC-BY-NC-SA 4.0) are used only for evaluation, so the outputs carry no non-commercial restriction.
 
-![Predicted 30 m maize yield for Story County, Iowa, 2018](docs/example_story_2018.png)
+<p align="center">
+  <img src="docs/example_story_2018.png" width="420" alt="Predicted 30 m maize yield for Story County, Iowa, 2018">
+</p>
 
 ## Status
 
