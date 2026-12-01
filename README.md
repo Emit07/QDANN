@@ -17,7 +17,7 @@ Training uses only public-domain data (NASS, Landsat, gridMET, CDL). Ma et al.'s
 (CC-BY-NC-SA 4.0) are used only for evaluation, so the outputs carry no non-commercial restriction.
 
 <p align="center">
-  <img src="docs/example_story_2018.png" width="420" alt="Predicted 30 m maize yield for Story County, Iowa, 2018">
+  <img src="docs/story_county_2018.png" width="560" alt="Predicted 30 m maize yield for Story County, Iowa, 2018">
 </p>
 
 ## Status
