@@ -65,7 +65,7 @@ The model and the data files are attached to the
 |---|---|
 | `src/qdann/` | The package: labels (`nass`), features (`mpc`, `gee`, `harmonics`, `weather`, `target`), model and training (`model`, `losses`, `vae`, `train`, `tune`, `baselines`, `ablation`, `synth`), outputs (`predict`, `export`) |
 | `tests/` | Shapes, gradient signs, loss asymmetry, holdout leakage, and pipeline wiring |
-| `sherlock/` | SLURM jobs for Stanford's Sherlock cluster: `read.sbatch` (county-mean Landsat reads) and `predict.sbatch` (30 m maps and 5′ frames). See [`docs/reproduce.md`](docs/reproduce.md#run-on-sherlock) |
+| `sherlock/` | SLURM jobs for Stanford's Sherlock cluster: `read.sbatch` (county-mean Landsat reads) and `predict.sbatch` (30 m maps and 5′ frames). See [`docs/reproduce.md`](docs/reproduce.md#part-3a-build-the-training-table) |
 | `config.toml` | Hyperparameters, each tagged `paper_specified` / `reasonable_assumption` / `implementation_choice` |
 
 Credentials go in `.env` (copy `.env.example`): a NASS Quick Stats key and an Earth Engine project.
