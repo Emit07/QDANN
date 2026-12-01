@@ -1,4 +1,4 @@
-# Subfield crop yield maps from county statistics
+# Subfield crop yield mapping using Quantile-Loss Domain Adversarial Neural Networks
 
 Crop yield at every 30 m crop pixel, learned from county-level yields only. A model is trained
 on USDA NASS county-year yields with Landsat and gridMET features, then applied to individual

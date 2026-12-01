@@ -1,11 +1,12 @@
 [project]
 name = "qdann"
 version = "0.1.0"
-description = "Clean-room reimplementation of QDANN (Ma et al., RSE 2024) for subfield crop yield mapping"
+description = "reimplementation of QDANN for subfield crop yield mapping"
 readme = "README.md"
 license = "MIT"
 authors = [
-    { name = "emit07", email = "emit07@protonmail.com" }
+    { name = "Alessandro De Leo", email = "adeleo@stanford.edu" },
+	{ name = "Steve Davis" }
 ]
 requires-python = ">=3.14"
 dependencies = [
