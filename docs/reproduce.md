@@ -12,7 +12,7 @@ make it.
 | Item | Why |
 |---|---|
 | Linux or macOS, with `uv` | `uv` installs Python 3.14 and the locked packages. |
-| No GPU | The model has about 50,000 parameters. Torch is the CPU build. |
+| No GPU | The model has about 50,000 parameters. Torch is pinned to the CPU build (`torch==2.9.1+cpu`) through an explicit index. |
 | A NASS Quick Stats API key | For the labels and the NASS totals. Get it free from NASS. |
 | A Google Cloud project with Earth Engine | For the county weather only (Part 3). |
 | Internet access to Microsoft Planetary Computer | For Landsat and CDL. No account is necessary. |
@@ -38,15 +38,26 @@ All tests must pass.
 
 ## Part 2: Make one map with the shipped model
 
-1. Get `qdann_maize.pt` from Ale.
-2. Put it in `data/models/`.
-3. Get the NASS labels. `predict` compares its result with them:
+1. Download the model from the
+   [v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0) and check it:
+
+   ```bash
+   mkdir -p data/models
+   curl -L -o data/models/qdann_maize.pt https://github.com/Emit07/QDANN/releases/download/v1.0.0/qdann_maize.pt
+   curl -L -o data/models/SHA256SUMS https://github.com/Emit07/QDANN/releases/download/v1.0.0/SHA256SUMS
+   (cd data/models && grep qdann_maize.pt SHA256SUMS | sha256sum -c)
+   ```
+
+   On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`. The check must print `OK`.
+   The model file is a pickle, so do not load it if the check fails.
+
+2. Get the NASS labels. `predict` compares its result with them:
 
    ```bash
    uv run python -m qdann.nass --crop maize --state 19 --years 2008-2023
    ```
 
-4. Predict Story County (19169) for 2018:
+3. Predict Story County (19169) for 2018:
 
    ```bash
    uv run python -m qdann.predict --crop maize --year 2018 --county 19169 --no-frames
@@ -64,12 +75,17 @@ To make the 5′ frames from a subset of counties, add `--allow-partial` and rem
 ## Part 3: Build v1 again
 
 Part 3 has many hours of reads. Do steps 4 and 8 on Sherlock if possible (see "Run on
-Sherlock" in the README).
+Sherlock" below).
+
+To train on the exact v1 inputs, skip steps 1 to 6: download
+`source_mpc_maize_2008_2023_l7_2021.parquet` from the
+[v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0) into `data/`, and
+check it against `SHA256SUMS` as in Part 2.
 
 CAUTION: STEPS 1, 3 AND 6 WRITE TO FIXED PATHS IN `data/`. IN A COPY OF THE REPOSITORY THAT
 ALREADY HAS DATA, THEY CAN REPLACE THE FILES BEHIND THE SHIPPED MODEL. USE A NEW CLONE.
 
-1. Get the NASS labels, as in Part 2. This writes `data/nass_maize.parquet`.
+1. Get the NASS labels, as in Part 2, step 2. This writes `data/nass_maize.parquet`.
 
 2. Authenticate Earth Engine one time with `uv run earthengine authenticate`.
 3. Get the county weather:
@@ -161,9 +177,31 @@ ALREADY HAS DATA, THEY CAN REPLACE THE FILES BEHIND THE SHIPPED MODEL. USE A NEW
   (`data/ship/ensemble.py`) is not in git.
 - **The county table and the checks.** The scripts that built the jdLUC table and the v1
   checks (`data/ship/`) and the comparison with Ma's map (`data/compare/`) are not in git.
+  The finished jdLUC table is on the release.
 - **NASS revisions.** NASS can change its values. v1 used a NASS pull from 2026-11-25.
 - **Small numeric differences.** `train.fit` sets the seeds and uses one thread. Results on a
   different computer can still differ by a small amount.
 
 To compare your model with the shipped model, compare the scores in `data/tune_maize.json`.
 Do not compare the weights.
+
+## Run on Sherlock
+
+Sherlock's glibc (2.17) is older than the torch, pyproj and rasterio wheels need. Thus the
+environment is built and run inside a container. Do this one time, on a login node, from the
+root folder of the repository:
+
+```bash
+apptainer pull py.sif docker://ghcr.io/astral-sh/uv:python3.14-bookworm
+apptainer exec py.sif uv sync --frozen
+apptainer exec py.sif uv run --no-sync python -c "from qdann import mpc; mpc.state_counties('19')"  # caches county shapes
+```
+
+Then submit jobs from the root folder (`sbatch sherlock/<job>.sbatch`):
+
+- `read.sbatch`: the Landsat county reads (Part 3, step 4). It takes its county-year list from
+  `data/stage2/reads.txt`, which is not in git.
+- `predict.sbatch`: the 30 m maps and 5′ frames (Part 3, steps 8 and 9).
+
+The header of each job lists its inputs and setup. Outputs go to `$SCRATCH`, which is purged
+after 90 days, so copy the results somewhere durable.

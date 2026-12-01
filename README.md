@@ -30,18 +30,34 @@ predicted at every 30 m CDL maize pixel.
   implementation of domain adaptation did not improve the within-county pattern and lost
   accuracy on unseen years. It stays in the code, behind switches, for later tests.
 - **Model**: a 3-seed ensemble trained on 99 Iowa counties, 2008–2023 (Landsat harmonics via
-  Microsoft Planetary Computer, plus gridMET weather). Weights are not in the repo.
+  Microsoft Planetary Computer, plus gridMET weather). The weights are on the
+  [v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0).
 - **Within-county pattern**: r = 0.82 against Ma et al.'s published 30 m map (10 counties,
   2016 and 2018, county means removed). Agreement between two similar models, not accuracy:
   Iowa has no pixel-level truth.
 - **County level**: the anchored layer sums to NASS production per county exactly.
 - **Not yet**: states outside Iowa, crops other than maize.
 
+## Data
+
+The model and the data files are attached to the
+[v1.0.0 release](https://github.com/Emit07/QDANN/releases/tag/v1.0.0), not kept in git:
+
+| File | Contents |
+|---|---|
+| `qdann_maize.pt` | The shipped model. Put it at `data/models/qdann_maize.pt`. |
+| `qdann_maize.json` | The model's provenance: training commit, seeds, settings, input sha256. |
+| `source_mpc_maize_2008_2023_l7_2021.parquet` | The training table: NASS county yields and features, 1,526 county-years. |
+| `qdann_yields_maize_v1.parquet` | County yields in jdLUC format. Use NASS where NASS has a value. |
+| `SHA256SUMS` | Checksums. Check with `sha256sum -c SHA256SUMS`. |
+
+[`docs/reproduce.md`](docs/reproduce.md) shows how to download the model and make a map.
+
 ## Documentation
 
 - [`docs/model.md`](docs/model.md): the data, the pipeline, how the model works, the outputs, and the next steps.
 - [`docs/departures.md`](docs/departures.md): each departure from the paper, and each assumption.
-- [`docs/reproduce.md`](docs/reproduce.md): how to run the pipeline on your own computer.
+- [`docs/reproduce.md`](docs/reproduce.md): how to install, run the tests, and run the pipeline on your own computer or on Sherlock.
 
 ## Layout
 
@@ -49,36 +65,10 @@ predicted at every 30 m CDL maize pixel.
 |---|---|
 | `src/qdann/` | The package: labels (`nass`), features (`mpc`, `gee`, `harmonics`, `weather`, `target`), model and training (`model`, `losses`, `vae`, `train`, `tune`, `baselines`, `ablation`, `synth`), outputs (`predict`, `export`) |
 | `tests/` | Shapes, gradient signs, loss asymmetry, holdout leakage, and pipeline wiring |
-| `sherlock/` | SLURM jobs for Stanford's Sherlock cluster: `read.sbatch` (county-mean Landsat reads) and `predict.sbatch` (30 m maps and 5′ frames). See below |
+| `sherlock/` | SLURM jobs for Stanford's Sherlock cluster: `read.sbatch` (county-mean Landsat reads) and `predict.sbatch` (30 m maps and 5′ frames). See [`docs/reproduce.md`](docs/reproduce.md#run-on-sherlock) |
 | `config.toml` | Hyperparameters, each tagged `paper_specified` / `reasonable_assumption` / `implementation_choice` |
 
 Credentials go in `.env` (copy `.env.example`): a NASS Quick Stats key and an Earth Engine project.
-
-## Development
-
-```bash
-uv sync
-uv run pytest -q
-```
-
-Torch is pinned to the CPU build (`torch==2.9.1+cpu`) via an explicit index — the model is ~50k
-parameters and never needs a GPU.
-
-## Running on Sherlock
-
-Sherlock's glibc (2.17) is older than the torch/pyproj/rasterio wheels need, so the venv is
-built and run inside a container. Once, on a login node, from the repo root:
-
-```bash
-apptainer pull py.sif docker://ghcr.io/astral-sh/uv:python3.14-bookworm
-apptainer exec py.sif uv sync --frozen
-apptainer exec py.sif uv run --no-sync python -c "from qdann import mpc; mpc.state_counties('19')"  # caches county shapes
-```
-
-Then submit jobs from the repo root (`sbatch sherlock/<job>.sbatch`). Each job's header lists its
-inputs and setup. Outputs go to `$SCRATCH`, which is purged after 90 days: copy results
-somewhere durable. `read.sbatch` takes its county-year list from `data/stage2/reads.txt`, which
-is not in the repo.
 
 ## License
 
