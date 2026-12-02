@@ -526,7 +526,12 @@ def county_means(
         for fips, polygon in counties.items()
     }
     logger.info("%d: %d scenes, %d CDL tiles", year, len(items), len(tiles))
-    args = (counties, grids, crops, points, full)
+    # a county without the crop this year has nothing to read: no rows, and with `full` an
+    # empty series. A county-year read of nothing would still fetch every block it touches
+    reading = {fips: p for fips, p in counties.items() if crops[fips].any()}
+    if skipped := sorted(set(counties) - set(reading)):
+        logger.info("%d: no %s pixels in %s, not read", year, crop, " ".join(skipped))
+    args = (reading, grids, crops, points, full)
 
     def one(group: list) -> tuple[list, tuple] | None:
         try:
@@ -546,7 +551,7 @@ def county_means(
     # `workers` dates in flight, each with its own datasets; map keeps date order, so the
     # output does not depend on it. 1 was faster on 2026-11-25; 4 was 1.4-4x faster in 4 of
     # 6 laptop pairs on 2026-12-01 and 0.8x in 2, results identical: the link decides
-    groups = [list(g) for _, g in itertools.groupby(items, key=date)]
+    groups = [list(g) for _, g in itertools.groupby(items, key=date)] if reading or len(points) else []
     rows, pixels, dates, series, used = [], [], [], {}, []
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         for done in pool.map(one, groups):
@@ -565,15 +570,17 @@ def county_means(
     )
     long.insert(1, "year", year)
     full_series = {}
-    for fips, stacks in series.items() if full else ():
+    for fips in counties if full else ():
         # a date whose scenes miss the county leaves every pixel unseen
-        unseen = numpy.full(int(crops[fips].sum()), numpy.nan, dtype=numpy.float32)
+        n = int(crops[fips].sum())
+        unseen = numpy.full(n, numpy.nan, dtype=numpy.float32)
+        stacks = series.get(fips, [])
+        stack = lambda band: (  # noqa: E731
+            numpy.stack([s[band] if s else unseen for s in stacks], axis=1)
+            if stacks else numpy.empty((n, 0), numpy.float32)
+        )
         full_series[fips] = Pixels(
-            on=grids[fips],
-            crop=crops[fips],
-            dates=numpy.array(dates),
-            green=numpy.stack([s[0] if s else unseen for s in stacks], axis=1),
-            nir=numpy.stack([s[1] if s else unseen for s in stacks], axis=1),
+            on=grids[fips], crop=crops[fips], dates=numpy.array(dates), green=stack(0), nir=stack(1)
         )
     pixels = pandas.concat(pixels, ignore_index=True) if pixels else points.iloc[:0]
     pixels.insert(2, "year", year)

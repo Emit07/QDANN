@@ -305,12 +305,20 @@ def done_by(out: pathlib.Path, fips: str, crop: str, year: int, model_sha256: st
     return path.exists() and json.loads(path.read_text())["model_sha256"] == model_sha256
 
 
+def write_json(out: pathlib.Path, fips: str, crop: str, year: int, report: dict) -> None:
+    path = county_json(out, fips, crop, year)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_suffix(".part").write_text(json.dumps(report, indent=2))
+    path.with_suffix(".part").rename(path)
+
+
 def predict_counties(
     model: QDANN, saved: dict, crop: str, year: int, fips: list[str], out: pathlib.Path,
-    workers: int = 1,
+    workers: int = 1, labels_path: pathlib.Path | None = None,
 ) -> None:
     """One MPC read of `fips` (one state); per county the COG, the features and, last,
-    the json."""
+    the json. A county with no crop pixels that year gets only a json (`crop_pixels` 0).
+    `labels_path` (default data/nass_<crop>.parquet) only fills the json's `nass_yield`."""
     counties = mpc.state_counties(fips[0][:2], tuple(fips))
     l7 = landsat7_last(saved)
     started, read_before = time.monotonic(), bytes_read()
@@ -324,11 +332,6 @@ def predict_counties(
     read_s, read_bytes = time.monotonic() - started, bytes_read() - read_before
     logger.info("read %d dates in %.0f s, %.2f GB", long["date"].nunique(), read_s, read_bytes / 1e9)
 
-    region = shapely.union_all(list(counties.values()))
-    cells = weather.cell_means(crop=crop, year=year, bounds=region.bounds)
-    labels = weather.read(weather.DATA_DIR / f"nass_{crop}.parquet")
-    labels = labels[labels["year"] == year].set_index("fips")[weather.LABEL_COLUMN]
-    county_harmonics = county_inputs(long, crop=crop)
     run = {
         # for the whole run, shared by its counties
         "dates": int(long["date"].nunique()),
@@ -342,6 +345,17 @@ def predict_counties(
         "counties_in_run": len(series),
         "workers": workers,
     }
+    # done, with nothing to place: load_year counts it and skips it
+    for fips_ in sorted(f for f, p in series.items() if not p.crop.any()):
+        write_json(out, fips_, crop, year, {"model_sha256": saved["sha256"], "crop_pixels": 0} | run)
+    series = {f: p for f, p in series.items() if p.crop.any()}
+    if not series:
+        return
+    region = shapely.union_all([counties[f] for f in series])
+    cells = weather.cell_means(crop=crop, year=year, bounds=region.bounds)
+    labels = weather.read(labels_path or weather.DATA_DIR / f"nass_{crop}.parquet")
+    labels = labels[labels["year"] == year].set_index("fips")[weather.LABEL_COLUMN]
+    county_harmonics = county_inputs(long, crop=crop)
     for fips_, pixels in series.items():
         # the json marks a county-year done, so it goes first and comes back last
         county_json(out, fips_, crop, year).unlink(missing_ok=True)
@@ -357,7 +371,8 @@ def predict_counties(
         write_cog(numpy.stack([q50, lo, hi]), pixels, out / fips_ / f"qdann_{crop}_{year}.tif")
         # the county row's weather is the mean over its crop pixels, against the source
         # table's mean over gridMET cells (weather.county_means): near equal in crop counties
-        row = county_harmonics.loc[[fips_]].reset_index(drop=True).join(
+        # reindex: a county whose every date was dropped has no fit, so NaN and the pixel mean
+        row = county_harmonics.reindex([fips_]).reset_index(drop=True).join(
             features[list(weather.weather_columns(crop))].mean().to_frame().T
         )
         fill = [v[0] for v in apply(model, saved, row)]
@@ -379,9 +394,7 @@ def predict_counties(
             "max_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
         } | run
         logger.info("%s: %s", fips_, report)
-        path = county_json(out, fips_, crop, year)
-        path.with_suffix(".part").write_text(json.dumps(report, indent=2))
-        path.with_suffix(".part").rename(path)
+        write_json(out, fips_, crop, year, report)
 
 
 def load_county(
@@ -428,10 +441,11 @@ def load_year(
     assert len(states) == 1, f"one state per frame set, got {sorted(states)}"
     if (missing := sorted(set(mpc.state_counties(*states)) - set(done))) and not allow_partial:
         raise SystemExit(f"{year}: {len(missing)} counties not predicted: {' '.join(missing)}")
-    loaded = {fips: load_county(out, fips, crop, year) for fips in done}
-    if stale := sorted(f for f, (sha, _) in loaded.items() if sha != model_sha256):
+    reports = {f: json.loads(county_json(out, f, crop, year).read_text()) for f in done}
+    if stale := sorted(f for f, r in reports.items() if r["model_sha256"] != model_sha256):
         raise SystemExit(f"{year}: {' '.join(stale)} predicted by another model; rerun them")
-    county = {fips: c for fips, (_, c) in loaded.items()}
+    # a county without the crop that year is done, with nothing to place
+    county = {f: load_county(out, f, crop, year)[1] for f, r in reports.items() if r["crop_pixels"]}
     stats = nass_totals(out, crop, *states)
     districts = stats.attrs["districts"]
     # the whole year: pooled rows (district "combined counties", the statewide 99 row from
@@ -464,7 +478,11 @@ def anchor(
     out = {}
     for row, members in export.pools(list(county), stats, districts).values():
         q50 = numpy.concatenate([county[f][1] for f in members])
-        factor = row["production_t"] / row["area_ha"] / q50.mean()
+        # a county whose fill is NaN (no fit, no pixel) must not blank its whole pool
+        if numpy.isnan(q50).all():
+            logger.warning("%s: no prediction in %s, no anchored map", row.name, " ".join(members))
+            continue
+        factor = row["production_t"] / row["area_ha"] / numpy.nanmean(q50)
         out |= {f: county[f][1] * factor for f in members}
     return out
 
@@ -510,15 +528,24 @@ def main() -> int:
         help="write the per-county 30 m anchored maps instead of the 5' products",
     )
     parser.add_argument("--workers", type=mpc.workers, default=1, help="dates read at once")
+    parser.add_argument(
+        "--model", type=pathlib.Path, help="a `tune.save` file; default data/models/qdann_<crop>.pt"
+    )
+    parser.add_argument(
+        "--labels", type=pathlib.Path,
+        help="NASS labels for the json's nass_yield; default data/nass_<crop>.parquet",
+    )
     args = parser.parse_args()
 
-    model, saved = load(args.crop)
+    model, saved = load(args.crop, args.model)
     assert len({f[:2] for f in args.county}) <= 1, "one state per run"
     todo = [f for f in args.county if not done_by(args.out, f, args.crop, args.year, saved["sha256"])]
     if skipped := sorted(set(args.county) - set(todo)):
         logger.info("%d: already done, skipping %s", args.year, " ".join(skipped))
     if todo:
-        predict_counties(model, saved, args.crop, args.year, todo, args.out, args.workers)
+        predict_counties(
+            model, saved, args.crop, args.year, todo, args.out, args.workers, args.labels
+        )
     if args.anchored_30m:
         write_anchored_30m(args.out, args.crop, args.year, saved["sha256"], args.allow_partial)
     elif not args.no_frames:

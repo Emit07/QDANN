@@ -285,6 +285,37 @@ def test_a_truncated_scene_is_dropped_and_its_date_kept(monkeypatch):
     assert ids == ["good"] and list(long["date"]) == ["2022-07-23"]
 
 
+def test_a_county_without_the_crop_is_not_read_and_gets_an_empty_series(monkeypatch):
+    import datetime
+    import types
+
+    days = [datetime.datetime(2022, 6, d, tzinfo=datetime.timezone.utc) for d in (1, 9)]
+    items = [types.SimpleNamespace(id=f"s{i}", datetime=d) for i, d in enumerate(days)]
+    crop, bare = shapely.box(-93.5, 42.0, -93.45, 42.03), shapely.box(-93.4, 42.0, -93.35, 42.03)
+    monkeypatch.setattr(mpc, "scenes", lambda **_: items)
+    monkeypatch.setattr(mpc, "cdl_tiles", lambda **_: [])
+    monkeypatch.setattr(
+        mpc, "cropland", lambda **kw: mpc.inside(kw["polygon"], kw["on"]) & (kw["polygon"] == crop)
+    )
+    read = []
+
+    def date_means(group, counties, grids, crops, points, full):
+        read.append(sorted(counties))
+        n = int(crops["19169"].sum())
+        row = {"fips": "19169", "date": mpc.date(group[0]), "green": 0.1, "nir": 0.4, "n_clear": n, "n_crop": n}
+        stack = (numpy.ones(n, numpy.float32), numpy.ones(n, numpy.float32))
+        return [row], pandas.DataFrame(columns=["fips", "pid", "date", "green", "nir"]), {"19169": stack}
+
+    monkeypatch.setattr(mpc, "date_means", date_means)
+    long, _, _, series = mpc.county_means("maize", 2022, {"19169": crop, "19171": bare}, full=True)
+    assert read == [["19169"], ["19169"]] and set(long["fips"]) == {"19169"}
+    assert series["19169"].green.shape[1] == 2 and series["19171"].green.shape == (0, 2)
+    # nothing in the read has the crop: no date is fetched at all
+    read.clear()
+    long, _, _, series = mpc.county_means("maize", 2022, {"19171": bare}, full=True)
+    assert read == [] and long.empty and series["19171"].green.shape == (0, 0)
+
+
 def test_dates_in_flight_give_the_one_at_a_time_result(monkeypatch):
     # early dates finish last, so a pool that kept completion order would reorder them
     import datetime

@@ -117,7 +117,7 @@ def _write_county(out, fips, pixels, q50, fill, sha):
 
     predict.save_features(pandas.DataFrame({"a": q50}), pixels, out / fips / "features_maize_2018.npz")
     predict.write_cog(numpy.stack([q50, q50 - 1, q50 + 1]), pixels, out / fips / "qdann_maize_2018.tif")
-    report = {"model_sha256": sha, "fill": fill}
+    report = {"model_sha256": sha, "fill": fill, "crop_pixels": len(q50)}
     predict.county_json(out, fips, "maize", 2018).write_text(json.dumps(report))
 
 
@@ -141,7 +141,9 @@ def test_frames_from_disk_keep_pooled_counties_and_refuse_stale_or_partial_sets(
     # the cached totals, as nass_totals writes them: attrs survive the parquet round trip
     stats.to_parquet(tmp_path / "nass_totals_maize_19.parquet")
     monkeypatch.setattr(predict.nass, "fetch_rows", lambda **_: pytest.fail("refetched"))
-    state = {"19169": None, "19155": None, "19087": None}
+    # no maize pixels this year: only a json, done with nothing to place
+    predict.write_json(tmp_path, "19199", "maize", 2018, {"model_sha256": "m", "crop_pixels": 0})
+    state = {"19169": None, "19155": None, "19087": None, "19199": None}
     monkeypatch.setattr(predict.mpc, "state_counties", lambda s: state)
     written = {}
     monkeypatch.setattr(predict.export, "write", lambda grid, path: written.update({path.name: grid}))
@@ -180,6 +182,29 @@ def test_frames_from_disk_keep_pooled_counties_and_refuse_stale_or_partial_sets(
         assert src.descriptions == ("yield_anchored", "predicted")
     numpy.testing.assert_allclose(bands[0], numpy.array([10.0, 12.0, 20.0, 14.0]) * 10 / 14, rtol=1e-6)
     numpy.testing.assert_array_equal(bands[1], [1.0, 1.0, 0.0, 1.0])
+    assert not (tmp_path / "19199" / "qdann-anchored_maize_2018.tif").exists()
+    # the empty county's json still has to name the loaded model
+    predict.write_json(tmp_path, "19199", "maize", 2018, {"model_sha256": "old", "crop_pixels": 0})
+    with pytest.raises(SystemExit, match="19199 predicted by another model"):
+        predict.write_anchored_30m(tmp_path, "maize", 2018, "m")
+
+
+def test_a_county_without_the_crop_gets_only_a_json(tmp_path, monkeypatch):
+    import json
+
+    empty = mpc.Pixels(_grid(-93.62, 42.03, 2), numpy.zeros((2, 2), bool), numpy.array([]),
+                       numpy.empty((0, 0), numpy.float32), numpy.empty((0, 0), numpy.float32))
+    monkeypatch.setattr(predict.mpc, "state_counties", lambda s, g: {"19199": None})
+    monkeypatch.setattr(predict.mpc, "county_means", lambda **_: (
+        pandas.DataFrame(columns=["fips", "year", "date", "green", "nir", "n_clear", "n_crop"]),
+        [], None, {"19199": empty}))
+    # nothing past the empty county may run: no weather, labels or fit for it
+    monkeypatch.setattr(predict.weather, "cell_means", lambda **_: pytest.fail("weather read"))
+    predict.predict_counties(None, {"sha256": "m", "provenance": {}}, "maize", 2018, ["19199"], tmp_path)
+    report = json.loads(predict.county_json(tmp_path, "19199", "maize", 2018).read_text())
+    assert report["model_sha256"] == "m" and report["crop_pixels"] == 0
+    assert sorted(p.name for p in (tmp_path / "19199").iterdir()) == ["predict_maize_2018.json"]
+    assert predict.done_by(tmp_path, "19199", "maize", 2018, "m")
 
 
 def test_anchoring_gives_each_nass_unit_its_yield_and_a_pool_one_shared_factor():
@@ -202,6 +227,11 @@ def test_anchoring_gives_each_nass_unit_its_yield_and_a_pool_one_shared_factor()
     stats.loc[1, "production_t"] = 500.0  # NASS 12.5: everything in the pool scales by 1.25
     out = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90"})
     numpy.testing.assert_allclose(numpy.concatenate([out["19087"], out["19011"]]), [10.0, 15.0, 15.0, 10.0])
+    # a pooled county with no prediction at all (NaN fill) leaves its neighbour's factor alone
+    county["19087"] = (None, numpy.array([numpy.nan]))
+    out = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90"})
+    numpy.testing.assert_allclose(out["19011"], numpy.array([12.0, 12.0, 8.0]) * 12.5 / (32 / 3))
+    assert numpy.isnan(out["19087"]).all()
 
 
 def test_a_county_year_is_redone_when_its_json_names_another_model(tmp_path):
