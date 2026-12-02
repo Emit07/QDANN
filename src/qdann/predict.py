@@ -306,7 +306,8 @@ def done_by(out: pathlib.Path, fips: str, crop: str, year: int, model_sha256: st
 
 
 def predict_counties(
-    model: QDANN, saved: dict, crop: str, year: int, fips: list[str], out: pathlib.Path
+    model: QDANN, saved: dict, crop: str, year: int, fips: list[str], out: pathlib.Path,
+    workers: int = 1,
 ) -> None:
     """One MPC read of `fips` (one state); per county the COG, the features and, last,
     the json."""
@@ -314,8 +315,9 @@ def predict_counties(
     l7 = landsat7_last(saved)
     started, read_before = time.monotonic(), bytes_read()
     with rasterio.Env(**mpc.GDAL_ENV):
-        long, _, _, series = mpc.county_means(
-            crop=crop, year=year, counties=counties, full=True, landsat7_last=l7
+        long, ids, _, series = mpc.county_means(
+            crop=crop, year=year, counties=counties, full=True, landsat7_last=l7,
+            workers=workers,
         )
     if missing := sorted(set(fips) - set(series)):
         raise SystemExit(f"{year}: no pixel series for {' '.join(missing)}")
@@ -330,12 +332,15 @@ def predict_counties(
     run = {
         # for the whole run, shared by its counties
         "dates": int(long["date"].nunique()),
+        # a scene dropped as unreadable shows here, not only in the log
+        "scenes": len(ids),
         "landsat7_last": l7,
         "code": tune.provenance(),
         "read_s": read_s,
         # machine-wide, see bytes_read
         "received_gb": read_bytes / 1e9,
         "counties_in_run": len(series),
+        "workers": workers,
     }
     for fips_, pixels in series.items():
         # the json marks a county-year done, so it goes first and comes back last
@@ -504,6 +509,7 @@ def main() -> int:
         "--anchored-30m", action="store_true",
         help="write the per-county 30 m anchored maps instead of the 5' products",
     )
+    parser.add_argument("--workers", type=mpc.workers, default=1, help="dates read at once")
     args = parser.parse_args()
 
     model, saved = load(args.crop)
@@ -512,7 +518,7 @@ def main() -> int:
     if skipped := sorted(set(args.county) - set(todo)):
         logger.info("%d: already done, skipping %s", args.year, " ".join(skipped))
     if todo:
-        predict_counties(model, saved, args.crop, args.year, todo, args.out)
+        predict_counties(model, saved, args.crop, args.year, todo, args.out, args.workers)
     if args.anchored_30m:
         write_anchored_30m(args.out, args.crop, args.year, saved["sha256"], args.allow_partial)
     elif not args.no_frames:

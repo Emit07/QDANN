@@ -285,6 +285,43 @@ def test_a_truncated_scene_is_dropped_and_its_date_kept(monkeypatch):
     assert ids == ["good"] and list(long["date"]) == ["2022-07-23"]
 
 
+def test_dates_in_flight_give_the_one_at_a_time_result(monkeypatch):
+    # early dates finish last, so a pool that kept completion order would reorder them
+    import datetime
+    import time
+    import types
+
+    days = [datetime.datetime(2022, 6, d, tzinfo=datetime.timezone.utc) for d in range(1, 9)]
+    items = [types.SimpleNamespace(id=f"s{i}", datetime=d) for i, d in enumerate(days)]
+    bad = types.SimpleNamespace(id="bad", datetime=days[2])
+    polygon = shapely.box(-93.5, 42.0, -93.45, 42.03)
+    monkeypatch.setattr(mpc, "retry", lambda fn, attempts=1: fn())
+    monkeypatch.setattr(mpc, "scenes", lambda **_: [*items[:3], bad, *items[3:]])
+    monkeypatch.setattr(mpc, "cdl_tiles", lambda **_: [])
+    monkeypatch.setattr(mpc, "cropland", lambda **kw: mpc.inside(polygon, kw["on"]))
+
+    def date_means(group, counties, grids, crops, points, full):
+        if bad in group:
+            raise rasterio.errors.RasterioIOError("truncated")
+        k = int(group[0].id[1:])
+        time.sleep(0.01 * (8 - k))
+        n = int(crops["19169"].sum())
+        row = {"fips": "19169", "date": mpc.date(group[0]), "green": k / 10, "nir": k / 5, "n_clear": n, "n_crop": n}
+        stack = (numpy.full(n, k, numpy.float32), numpy.full(n, -k, numpy.float32))
+        return [row], pandas.DataFrame(columns=["fips", "pid", "date", "green", "nir"]), {"19169": stack}
+
+    monkeypatch.setattr(mpc, "date_means", date_means)
+    one, four = (
+        mpc.county_means("maize", 2022, {"19169": polygon}, full=True, workers=w) for w in (1, 4)
+    )
+    assert one[1] == four[1] == [i.id for i in items]
+    assert one[0].equals(four[0]) and list(one[0]["green"]) == [k / 10 for k in range(8)]
+    a, b = one[3]["19169"], four[3]["19169"]
+    assert numpy.array_equal(a.dates, b.dates)
+    assert numpy.array_equal(a.green, b.green) and numpy.array_equal(a.nir, b.nir)
+    assert a.green[0].tolist() == list(range(8))
+
+
 def test_landsat7_is_left_out_only_after_its_last_year(monkeypatch):
     import datetime
     import types

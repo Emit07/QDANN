@@ -509,11 +509,12 @@ def county_means(
     points: pandas.DataFrame | None = None,
     full: bool = False,
     landsat7_last: int | None = None,
+    workers: int = 1,
 ) -> tuple[pandas.DataFrame, list[str], pandas.DataFrame, dict[str, Pixels]]:
     """The long table (fips, year, date, green, nir, n_clear, n_crop), the scene ids, the
     target's long table (fips, pid, year, date, green, nir) at `points` (pid, fips, lon,
     lat), read from the same scenes in the same pass, and with `full` every crop pixel's
-    series per county (empty without)."""
+    series per county (empty without). `workers` dates are read at once."""
     if points is None:
         points = pandas.DataFrame(columns=["fips", "pid", "lon", "lat"])
     region = shapely.union_all(list(counties.values()))
@@ -525,39 +526,40 @@ def county_means(
         for fips, polygon in counties.items()
     }
     logger.info("%d: %d scenes, %d CDL tiles", year, len(items), len(tiles))
-    # dates one at a time: 4 in flight and GDAL_HTTP_MERGE_CONSECUTIVE_RANGES were each
-    # slower on a 4-CPU laptop (2026-11-25, 12 dates x 3 rounds), and the blobs speak
-    # HTTP/1.1 only, so GDAL_HTTP_MULTIPLEX has nothing to multiplex
-    rows, pixels, dates, series, used = [], [], [], {}, []
-    for day, group in itertools.groupby(items, key=date):
-        group = list(group)
+    args = (counties, grids, crops, points, full)
+
+    def one(group: list) -> tuple[list, tuple] | None:
         try:
-            means, values, stacks = retry(
-                lambda group=group: date_means(group, counties, grids, crops, points, full)
-            )
+            return group, retry(lambda: date_means(group, *args))
         except rasterio.errors.RasterioIOError:
             # MPC holds a few truncated assets, which fail on every retry: some do not open
             # (LC08 027/030 2022-07-23's nir08 is 12 kB), some open and fail mid-read (LC08
             # 022/034 2022-10-24's SR_B5). Rerun each scene alone to find them: drop the
             # scene, never the county-year
-            args = (counties, grids, crops, points, full)
             bad = [item for item in group if not readable([item], *args)]
             if not bad:
                 raise
-            logger.warning("%s: skipping unreadable scene(s) %s", day, [i.id for i in bad])
+            logger.warning("%s: skipping unreadable scene(s) %s", date(group[0]), [i.id for i in bad])
             group = [item for item in group if item not in bad]
-            if not group:
+            return (group, retry(lambda: date_means(group, *args))) if group else None
+
+    # `workers` dates in flight, each with its own datasets; map keeps date order, so the
+    # output does not depend on it. 1 was faster on 2026-11-25; 4 was 1.4-4x faster in 4 of
+    # 6 laptop pairs on 2026-12-01 and 0.8x in 2, results identical: the link decides
+    groups = [list(g) for _, g in itertools.groupby(items, key=date)]
+    rows, pixels, dates, series, used = [], [], [], {}, []
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        for done in pool.map(one, groups):
+            if done is None:
                 continue
-            means, values, stacks = retry(
-                lambda group=group: date_means(group, counties, grids, crops, points, full)
-            )
-        used += group
-        rows += means
-        pixels.append(values)
-        dates.append(day)
-        for fips in counties:
-            series.setdefault(fips, []).append(stacks.get(fips))
-        logger.info("%d: %s done (%d scenes)", year, day, len(group))
+            group, (means, values, stacks) = done
+            used += group
+            rows += means
+            pixels.append(values)
+            dates.append(date(group[0]))
+            for fips in counties:
+                series.setdefault(fips, []).append(stacks.get(fips))
+            logger.info("%d: %s done (%d scenes)", year, dates[-1], len(group))
     long = pandas.DataFrame(
         rows, columns=["fips", "date", "green", "nir", "n_clear", "n_crop"]
     )
@@ -705,6 +707,13 @@ def gate(results: pandas.DataFrame) -> list[str]:
     return failed
 
 
+def workers(value: str) -> int:
+    """--workers, refused at parse time rather than minutes into a task"""
+    if int(value) < 1:
+        raise argparse.ArgumentTypeError("--workers must be at least 1")
+    return int(value)
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__)
@@ -731,6 +740,7 @@ def main() -> int:
         type=int,
         help="leave Landsat 7 out after this year (AMBIGUITIES #30); default keeps it",
     )
+    parser.add_argument("--workers", type=workers, default=1, help="dates read at once")
     args = parser.parse_args()
 
     if args.gate is not None:
@@ -797,6 +807,7 @@ def main() -> int:
                 if args.target
                 else None,
                 landsat7_last=args.landsat7_last,
+                workers=args.workers,
             )
             (out / f"scenes_mpc_{args.crop}_{year}.txt").write_text("\n".join(ids))
             if args.target:
