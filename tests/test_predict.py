@@ -107,6 +107,23 @@ def test_features_round_trip_with_their_grid(tmp_path):
     assert grid == pixels.on
 
 
+def test_sampled_pixels_skip_the_floor_and_repeat_for_a_seed(tmp_path):
+    pixels = _pixels(-93.62, 42.03, 3)
+    pixels.crop[0, 1] = False
+    a = numpy.arange(8.0)
+    a[[2, 5]] = numpy.nan  # under the pixel floor
+    path = tmp_path / "f.npz"
+    predict.save_features(pandas.DataFrame({"a": a, "b": a * 2}), pixels, path)
+    got, n_crop, n_valid = predict.sample_pixels(path, m=50, seed=0)
+    assert (n_crop, n_valid, len(got)) == (8, 6, 50)
+    assert numpy.isfinite(got.to_numpy()).all()
+    assert set(got["a"]) == {0, 1, 3, 4, 6, 7}
+    pandas.testing.assert_frame_equal(got, predict.sample_pixels(path, m=50, seed=0)[0])
+    predict.save_features(pandas.DataFrame({"a": numpy.full(8, numpy.nan)}), pixels, path)
+    got, n_crop, n_valid = predict.sample_pixels(path, m=50, seed=0)
+    assert got.empty and (n_crop, n_valid) == (8, 0)
+
+
 def test_landsat7_cutoff_comes_from_the_source_table_name():
     table = lambda name: {"provenance": {"inputs": [{"path": f"data/{name}", "sha256": "x"}]}}  # noqa: E731
     assert predict.landsat7_last(table("source_mpc_maize_2008_2023_l7_2021.parquet")) == 2021

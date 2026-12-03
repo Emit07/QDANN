@@ -8,7 +8,9 @@
 # Outputs go to $SCRATCH/qdann/us/$CROP/<state>/<fips>, one --out per state because
 # `predict`'s anchoring works a state at a time: per county-year the 30 m COG, the features
 # (~80 MB) and the json; then the anchor step's 30 m anchored COG. Copy the anchored COGs and
-# jsons somewhere durable ($SCRATCH purges files unmodified for 90 days); the features can go.
+# jsons somewhere durable ($SCRATCH purges files unmodified for 90 days). KEEP the features
+# until data/bags/sample.py has sampled them (the bag-loss and nested-label tests need them;
+# re-reading them costs the whole Landsat read again). Delete them only after that.
 #
 # Once, on a login node (container setup in docs/reproduce.md; data/ is not in git):
 #   crop=maize; model=data/models/qdann_${crop}_us_2008_2023_l7_2021.pt

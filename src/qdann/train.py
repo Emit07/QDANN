@@ -24,7 +24,7 @@ import functools
 import logging
 import os
 import pathlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 import numpy
 import pandas
@@ -34,6 +34,7 @@ import torch
 from qdann import mpc, vae, weather
 from qdann.losses import (
     QUANTILES,
+    bag_mse,
     domain_loss,
     mse_loss,
     quantile_loss,
@@ -181,6 +182,71 @@ def same_year(source_years: torch.Tensor, target_years: torch.Tensor):
     assert (years[at] == source_years).all(), "a source year has no target rows"
     start, count = (torch.cumsum(counts, 0) - counts)[at], counts[at]
     return lambda batch: order[start[batch] + (torch.rand(len(batch)) * count[batch]).long()]
+
+
+def fit_bags(
+    bag_x: torch.Tensor,
+    bag_y: torch.Tensor,
+    steps: int,
+    bags_per_batch: int = 64,
+    pixels_per_bag: int = 16,
+    learning_rate: float = 1e-3,
+    seed: int = 0,
+    debias: bool = True,
+    on_step: Callable[[int, QDANN], None] | None = None,
+    every: int = 500,
+) -> QDANN:
+    """Train the yield head on pixels against bag (county) labels: `losses.bag_mse`.
+
+    bag_x is (bags, M, features), each bag a fixed pixel sample, standardized; bag_y is
+    (bags,). Each step draws `bags_per_batch` bags and `pixels_per_bag` of each one's
+    pixels. 64 bags a step, so BatchNorm's batch statistics span many county-years
+    rather than a few years' weather.
+
+    A research arm, not Eq. 7: no quantile loss, no domain branch, and dropout 0, since the
+    debias term would otherwise target the dropout-averaged prediction. Counted in steps,
+    not epochs, so it can be matched against `fit` on equal steps. `on_step(step, model)`
+    sees the model in eval mode every `every` steps.
+    """
+    torch.manual_seed(seed)
+    torch.set_num_threads(1)  # as in `fit`
+    n_bags, m, n_features = bag_x.shape
+    model = QDANN(n_features=n_features, lambda_=0.0, dropout=0.0)
+    optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate, fused=True)
+    for step in range(1, steps + 1):
+        bags = torch.randint(n_bags, (bags_per_batch,))
+        pixels = torch.randint(m, (bags_per_batch, pixels_per_bag))
+        x = bag_x[bags.unsqueeze(1), pixels].reshape(-1, n_features)
+        yhat = model(x)[0].reshape(bags_per_batch, pixels_per_bag)
+        loss = bag_mse(yhat=yhat, y=bag_y[bags], debias=debias)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        if on_step is not None and step % every == 0:
+            with torch.no_grad():
+                on_step(step, model.eval())
+            model.train()
+    return model.eval()
+
+
+def demeaned(groups, ours, ref) -> dict[str, float]:
+    """Pattern agreement inside groups (counties, county-years): r, SD ratio and slope of
+    `ours` on `ref` after removing each group's mean from both, so a level offset scores
+    nothing. Also the raw r and the mean offset, which is the level. From
+    data/compare/compare.py, which scored the Step 5 maps."""
+    ours, ref = numpy.asarray(ours, float), numpy.asarray(ref, float)
+    _, inv = numpy.unique(numpy.asarray(groups), return_inverse=True)
+    n = numpy.bincount(inv)
+    a = ours - (numpy.bincount(inv, ours) / n)[inv]
+    b = ref - (numpy.bincount(inv, ref) / n)[inv]
+    return {
+        "r": float(numpy.corrcoef(a, b)[0, 1]),
+        "sd_ratio": float(a.std() / b.std()),
+        "slope": float((a * b).sum() / (b * b).sum()),
+        "raw_r": float(numpy.corrcoef(ours, ref)[0, 1]),
+        "mean_diff": float(ours.mean() - ref.mean()),
+        "n": int(len(a)),
+    }
 
 
 def r_squared(y: torch.Tensor, yhat: torch.Tensor) -> float:

@@ -217,6 +217,20 @@ def load_features(path: pathlib.Path) -> tuple[pandas.DataFrame, numpy.ndarray, 
     return features, *load_grid(path)
 
 
+def sample_pixels(
+    path: pathlib.Path, m: int, seed: int
+) -> tuple[pandas.DataFrame, int, int]:
+    """m of `save_features`'s pixels with every feature present (under-floor pixels are
+    NaN), drawn with replacement so a bag smaller than m keeps an unbiased mean; and the
+    crop and valid pixel counts. No valid pixel gives an empty frame."""
+    features, crop, _ = load_features(path)
+    valid = features[numpy.isfinite(features.to_numpy()).all(axis=1)]
+    if valid.empty:
+        return valid, int(crop.sum()), 0
+    pick = numpy.random.default_rng(seed).integers(len(valid), size=m)
+    return valid.iloc[pick].reset_index(drop=True), int(crop.sum()), len(valid)
+
+
 def write_cog(
     bands: numpy.ndarray, pixels: mpc.Pixels, path: pathlib.Path,
     names: tuple[str, ...] = ("q50", "lo", "hi"),

@@ -3,7 +3,7 @@ import pandas
 import pytest
 import torch
 
-from qdann import train, weather
+from qdann import synth, train, weather
 
 
 def table(n_counties: int = 40, years: range = range(2008, 2019)) -> pandas.DataFrame:
@@ -253,3 +253,43 @@ def test_an_ensemble_scores_the_mean_of_heads_on_one_fold():
     assert ens["members"][0]["coverage"] == pytest.approx(single["coverage"])
     assert ens["members"][0]["rmse"] != pytest.approx(ens["members"][1]["rmse"])
     assert ens["rmse"] != pytest.approx(single["rmse"])  # the mean, not head 0
+
+
+def test_demeaned_scores_pattern_and_leaves_level_to_mean_diff():
+    groups = numpy.repeat([0, 1], 50)
+    ref = numpy.random.default_rng(0).normal(size=100)
+    ours = 2 * ref + numpy.where(groups == 0, 5.0, -3.0) + 1.0
+    got = train.demeaned(groups, ours, ref)
+    assert got["r"] == pytest.approx(1.0)
+    assert got["sd_ratio"] == pytest.approx(2.0)
+    assert got["slope"] == pytest.approx(2.0)
+    assert got["mean_diff"] == pytest.approx(ours.mean() - ref.mean())
+
+
+def test_synthetic_counties_are_the_means_of_their_pixels():
+    data = synth.make_bags(n_counties=5, m=40, s=2.0, truth="tanh", noise=0.0, seed=0)
+    assert data["x"].shape == (5, 40, synth.N_SIGNAL) and data["y"].shape == (5, 40)
+    torch.testing.assert_close(data["xbar"], data["x"].mean(dim=1))
+    torch.testing.assert_close(data["ybar"], data["y"].mean(dim=1))
+    noisy = synth.make_bags(n_counties=5, m=40, s=2.0, truth="tanh", noise=0.4, seed=0)
+    # noise reaches the pixels the model sees, not the labels or the county rows
+    torch.testing.assert_close(noisy["y"], data["y"])
+    torch.testing.assert_close(noisy["xbar"], data["xbar"])
+    assert not torch.allclose(noisy["x"], data["x"])
+
+
+def test_bag_training_learns_the_pixel_pattern_and_debias_keeps_its_spread():
+    # labels are county means; the score is against each held-out pixel's own yield. At
+    # s = 2 the plain squared error of a 16-pixel mean flattens the map (SD ratio ~0.65 on
+    # seeds 0-2); the debiased loss keeps it (~1.06-1.17)
+    data = synth.make_bags(n_counties=150, m=50, s=2.0, truth="linear", noise=0.0, seed=1)
+    got = {
+        debias: synth.score_pixels(
+            train.fit_bags(bag_x=data["x"][:100], bag_y=data["ybar"][:100], steps=300,
+                           seed=0, debias=debias),
+            data["x"][100:], data["y"][100:], data["xbar"][:100])
+        for debias in (True, False)
+    }
+    assert got[True]["r"] > 0.85 and got[True]["sd_ratio"] > 0.9
+    assert abs(got[True]["mean_diff"]) < 0.3
+    assert got[False]["sd_ratio"] < 0.8

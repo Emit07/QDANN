@@ -10,7 +10,7 @@ import pytest
 import torch
 from torch import nn
 
-from qdann.losses import QUANTILES, pinball, quantile_loss, update_quantile_weights
+from qdann.losses import QUANTILES, bag_mse, pinball, quantile_loss, update_quantile_weights
 from qdann.model import QDANN
 
 
@@ -124,3 +124,17 @@ def test_seeds_vary_without_diverging() -> None:
     losses = [_overfit(seed=seed) for seed in range(3)]
     assert len(set(losses)) == 3
     assert max(losses) < 0.05
+
+
+def test_bag_mse_removes_the_sampling_noise_of_a_bag_mean() -> None:
+    # mean 2 = label, unbiased var 2 over p = 2 pixels: 0 - 2/2
+    yhat, y = torch.tensor([[1.0, 3.0]]), torch.tensor([2.0])
+    assert bag_mse(yhat=yhat, y=y).item() == -1.0
+    assert bag_mse(yhat=yhat, y=y, debias=False).item() == 0.0
+    # no spread: the plain squared error of the mean
+    assert bag_mse(yhat=torch.full((1, 4), 5.0), y=torch.tensor([2.0])).item() == 9.0
+    with pytest.raises(ValueError):
+        bag_mse(yhat=torch.ones(3, 1), y=torch.ones(3))
+    # a (k, 1) label would broadcast to (k, k)
+    with pytest.raises(ValueError):
+        bag_mse(yhat=torch.ones(3, 2), y=torch.ones(3, 1))

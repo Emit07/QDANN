@@ -5,7 +5,8 @@
 #
 # Outputs go to $SCRATCH/qdann/predict/<fips>: per county-year the 30 m COG (a few MB), the
 # features (~80 MB) and the json. About 130 GB in all; copy the COGs and jsons somewhere
-# durable once the frames are built ($SCRATCH purges files unmodified for 90 days).
+# durable once the frames are built ($SCRATCH purges files unmodified for 90 days). The
+# features go through data/bags/sample.py before the purge (Iowa v1: ~late Feb 2027).
 #
 # Once, on a login node, after the container setup in the README:
 #   scp data/models/qdann_maize.pt data/nass_maize.parquet from the laptop into data/

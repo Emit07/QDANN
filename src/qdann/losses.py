@@ -51,6 +51,27 @@ def mse_loss(
     return _reduce((y - yhat) ** 2, sample_weights)
 
 
+def bag_mse(yhat: torch.Tensor, y: torch.Tensor, debias: bool = True) -> torch.Tensor:
+    """Squared error of each bag's mean pixel prediction against its label (learning
+    from label proportions). yhat is (bags, p) pixels drawn with replacement, y is (bags,).
+
+    A p-pixel mean carries sigma^2/p of sampling noise, so its plain squared error also
+    penalizes within-bag spread: the compression under test. `debias` subtracts the
+    unbiased estimate of that term, leaving E[loss] = (bag mean - y)^2. Not clamped: one
+    batch's loss can be negative.
+    """
+    p = yhat.shape[1]
+    # a (k, 1) label would broadcast against the (k,) means to (k, k), silently
+    if y.shape != yhat.shape[:1]:
+        raise ValueError(f"y is {tuple(y.shape)}, expected ({yhat.shape[0]},)")
+    if p < 2:
+        raise ValueError("bag_mse needs at least 2 pixels per bag")
+    loss = (yhat.mean(dim=1) - y) ** 2
+    if debias:
+        loss = loss - yhat.var(dim=1) / p
+    return loss.mean()
+
+
 def _reduce(
     per_sample: torch.Tensor, sample_weights: torch.Tensor | None
 ) -> torch.Tensor:
