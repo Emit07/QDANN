@@ -428,6 +428,19 @@ def nass_totals(out: pathlib.Path, crop: str, state: str) -> pandas.DataFrame:
     return stats
 
 
+def nass_state_totals(out: pathlib.Path, crop: str, state: str) -> pandas.DataFrame:
+    """`nass.state_totals` over the CDL era, cached in `out` as `nass_totals` is."""
+    path = out / f"nass_state_totals_{crop}_{state}.parquet"
+    if not path.exists():
+        area_rows, production_rows = nass.fetch_rows(
+            crop=crop, years=export.DISTRICT_YEARS, state_fips=(state,), agg_level="STATE"
+        )
+        stats = nass.state_totals(area_rows=area_rows, production_rows=production_rows, crop=crop)
+        stats.to_parquet(path.with_suffix(".part"))
+        path.with_suffix(".part").rename(path)
+    return pandas.read_parquet(path)
+
+
 def load_year(
     out: pathlib.Path, crop: str, year: int, model_sha256: str, allow_partial: bool = False
 ) -> tuple[dict, pandas.DataFrame, dict[str, str]]:
@@ -469,14 +482,19 @@ def anchor(
     county: dict[str, tuple[mpc.Pixels, numpy.ndarray, numpy.ndarray, numpy.ndarray]],
     stats: pandas.DataFrame,
     districts: dict[str, str],
-) -> dict[str, numpy.ndarray]:
+    state: pandas.Series | None = None,
+) -> tuple[dict[str, numpy.ndarray], dict[str, str]]:
     """Each county's pixel q50 (fill included) times one factor per NASS unit, so the unit's
     mean pixel yield is NASS's yield (#34): the 30 m form of `frames`' anchored_P, which
     places production in proportion to q50 and area evenly over the unit's pixels. A pooled
-    unit's counties share a factor, so the model's differences between them survive. A
-    county in no published unit is left out."""
-    out = {}
-    for row, members in export.pools(list(county), stats, districts).values():
+    unit's counties share a factor, so the model's differences between them survive.
+
+    A county in no published unit takes the state's factor, NASS's state yield (`state`, a
+    `nass.state_totals` row) over the mean q50 of all the state's pixels (`county` is one
+    state), so it keeps the model's level against the rest of the state (#35). Without a
+    state row it is left out. Also returns each county's tier: county, pool or state."""
+    out, tiers = {}, {}
+    for unit, (row, members) in export.pools(list(county), stats, districts).items():
         q50 = numpy.concatenate([county[f][1] for f in members])
         # a county whose fill is NaN (no fit, no pixel) must not blank its whole pool
         if numpy.isnan(q50).all():
@@ -484,7 +502,15 @@ def anchor(
             continue
         factor = row["production_t"] / row["area_ha"] / numpy.nanmean(q50)
         out |= {f: county[f][1] * factor for f in members}
-    return out
+        tiers |= {f: "county" if unit == f else "pool" for f in members}
+    left = [f for f in county if f not in out]
+    if left and state is not None:
+        q50 = numpy.concatenate([c[1] for c in county.values()])
+        if numpy.isfinite(q50).any():
+            factor = state["production_t"] / state["area_ha"] / numpy.nanmean(q50)
+            out |= {f: county[f][1] * factor for f in left}
+            tiers |= {f: "state" for f in left}
+    return out, tiers
 
 
 def write_anchored_30m(
@@ -495,7 +521,12 @@ def write_anchored_30m(
     fill. No low/high bands: anchoring removes the county-level error the margin was
     calibrated for, and what is left within the county is unmeasured (#34)."""
     county, stats, districts = load_year(out, crop, year, model_sha256, allow_partial)
-    maps = anchor(county, stats, districts)
+    states = nass_state_totals(out, crop, next(iter(county))[:2]) if county else None
+    rows = states[states["year"] == year] if states is not None else []
+    maps, tiers = anchor(county, stats, districts, rows.iloc[0] if len(rows) else None)
+    # which NASS level set each county's level: jdLUC should know a state-tier county
+    tiers |= {f: "none" for f in county if f not in tiers}
+    (out / f"anchor_{crop}_{year}.json").write_text(json.dumps(dict(sorted(tiers.items())), indent=1))
     for fips, anchored in maps.items():
         pixels = county[fips][0]
         with rasterio.open(out / fips / f"qdann_{crop}_{year}.tif") as src:

@@ -123,6 +123,25 @@ def test_a_cross_zone_warp_keeps_categorical_values_and_fills_outside_the_scene(
     assert {1, 5, 24} <= set(numpy.unique(read))
 
 
+def test_a_read_on_the_crop_window_is_the_full_reads_window():
+    # zone 16 scene onto a zone 15 grid, so the warp, not only a slice, has to agree
+    values = numpy.random.default_rng(1).integers(1, 60000, size=(60, 60)).astype(numpy.uint16)
+    scene_crs = rasterio.CRS.from_epsg(32616)
+    x, y = rasterio.warp.transform("EPSG:4326", scene_crs, [-90.03], [42.0])
+    with _raster(values, scene_crs, Affine(30, 0, x[0], 0, -30, y[0])) as src:
+        bounds = rasterio.warp.transform_bounds(scene_crs, "EPSG:4326", *src.bounds)
+        on = mpc.grid(shapely.box(*bounds))
+        crop = numpy.zeros((on.height, on.width), bool)
+        crop[10, 22], crop[30, 15], crop[25, 40] = True, True, True
+        window, cut = mpc.shrink(on, crop)
+        assert (window.height, window.width) == (21, 26) and cut.sum() == 3
+        full = mpc.read(src, on)
+        numpy.testing.assert_array_equal(mpc.read(src, window), full[10:31, 15:41])
+        numpy.testing.assert_array_equal(full[crop], mpc.read(src, window)[cut])
+    empty = numpy.zeros_like(crop)
+    assert mpc.shrink(on, empty)[0] == on
+
+
 def test_a_valid_zero_survives_the_warp_where_a_zero_fill_would_rewrite_it():
     # CDL background and an unsaturated qa_radsat are both a real 0 with no nodata set
     values = numpy.tile(numpy.array([[0, 5]], dtype=numpy.uint8), (40, 20))

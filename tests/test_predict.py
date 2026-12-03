@@ -1,5 +1,7 @@
 """Stage 1's per-pixel features and the 5' products built from pixel yields."""
 
+import json
+
 import numpy
 import pytest
 import pandas
@@ -140,6 +142,9 @@ def test_frames_from_disk_keep_pooled_counties_and_refuse_stale_or_partial_sets(
     stats.attrs["districts"] = districts
     # the cached totals, as nass_totals writes them: attrs survive the parquet round trip
     stats.to_parquet(tmp_path / "nass_totals_maize_19.parquet")
+    # every county here is in a unit, so the state row (15 t/ha) must change nothing
+    pandas.DataFrame([["19", 2018, 10.0, 150.0]], columns=["state", "year", "area_ha", "production_t"]
+                     ).to_parquet(tmp_path / "nass_state_totals_maize_19.parquet")
     monkeypatch.setattr(predict.nass, "fetch_rows", lambda **_: pytest.fail("refetched"))
     # no maize pixels this year: only a json, done with nothing to place
     predict.write_json(tmp_path, "19199", "maize", 2018, {"model_sha256": "m", "crop_pixels": 0})
@@ -183,6 +188,8 @@ def test_frames_from_disk_keep_pooled_counties_and_refuse_stale_or_partial_sets(
     numpy.testing.assert_allclose(bands[0], numpy.array([10.0, 12.0, 20.0, 14.0]) * 10 / 14, rtol=1e-6)
     numpy.testing.assert_array_equal(bands[1], [1.0, 1.0, 0.0, 1.0])
     assert not (tmp_path / "19199" / "qdann-anchored_maize_2018.tif").exists()
+    tiers = json.loads((tmp_path / "anchor_maize_2018.json").read_text())
+    assert tiers == {"19087": "pool", "19155": "county", "19169": "county"}
     # the empty county's json still has to name the loaded model
     predict.write_json(tmp_path, "19199", "maize", 2018, {"model_sha256": "old", "crop_pixels": 0})
     with pytest.raises(SystemExit, match="19199 predicted by another model"):
@@ -218,20 +225,45 @@ def test_anchoring_gives_each_nass_unit_its_yield_and_a_pool_one_shared_factor()
         [["19169", "19-50", 200.0, 2400.0], [None, "19-90", 40.0, 400.0]],
         columns=["fips", "asd", "area_ha", "production_t"],
     )
-    out = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90", "19001": "19-10"})
+    out, tiers = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90", "19001": "19-10"})
     numpy.testing.assert_allclose(out["19169"], [10.0, 14.0])
+    assert tiers == {"19169": "county", "19087": "pool", "19011": "pool"}
     # pool mean 10 against NASS 10: one factor (1.0), so 19087 stays below 19011
     numpy.testing.assert_allclose(out["19087"], [8.0])
     numpy.testing.assert_allclose(out["19011"], [12.0, 12.0, 8.0])
     assert "19001" not in out
     stats.loc[1, "production_t"] = 500.0  # NASS 12.5: everything in the pool scales by 1.25
-    out = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90"})
+    out, _ = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90"})
     numpy.testing.assert_allclose(numpy.concatenate([out["19087"], out["19011"]]), [10.0, 15.0, 15.0, 10.0])
     # a pooled county with no prediction at all (NaN fill) leaves its neighbour's factor alone
     county["19087"] = (None, numpy.array([numpy.nan]))
-    out = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90"})
+    out, _ = predict.anchor(county, stats, {"19087": "19-90", "19011": "19-90"})
     numpy.testing.assert_allclose(out["19011"], numpy.array([12.0, 12.0, 8.0]) * 12.5 / (32 / 3))
     assert numpy.isnan(out["19087"]).all()
+
+
+def test_a_county_in_no_unit_takes_the_state_factor():
+    county = {
+        "19169": (None, numpy.array([10.0, 14.0])),   # own row: NASS 12
+        "19001": (None, numpy.array([6.0])),          # in no unit
+        "19003": (None, numpy.array([numpy.nan, 6.0])),
+    }
+    stats = pandas.DataFrame([["19169", "19-50", 200.0, 2400.0]],
+                             columns=["fips", "asd", "area_ha", "production_t"])
+    # NASS state 9 t/ha over the state's mean q50 (10 + 14 + 6 + 6) / 4 = 9: factor 1, so the
+    # leftover counties keep the model's level below the published county
+    state = pandas.Series({"state": "19", "year": 2018, "area_ha": 300.0, "production_t": 2700.0})
+    out, tiers = predict.anchor(county, stats, {}, state)
+    numpy.testing.assert_allclose(out["19169"], [10.0, 14.0])
+    numpy.testing.assert_allclose(out["19001"], [6.0])
+    numpy.testing.assert_allclose(out["19003"], [numpy.nan, 6.0])
+    assert tiers == {"19169": "county", "19001": "state", "19003": "state"}
+    # a state with no county units at all: the state factor everywhere
+    out, tiers = predict.anchor(county, stats.iloc[:0], {}, state * [1, 1, 1, 2])
+    numpy.testing.assert_allclose(out["19169"], [20.0, 28.0])
+    assert set(tiers.values()) == {"state"}
+    # no state row either: left out, as before
+    assert predict.anchor(county, stats.iloc[:0], {})[0] == {}
 
 
 def test_a_county_year_is_redone_when_its_json_names_another_model(tmp_path):

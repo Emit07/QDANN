@@ -120,6 +120,50 @@ def get_asd(row: dict[str, str]) -> str | None:
     return f"{int(row['state_fips_code']):02d}-{int(asd_code):02d}"
 
 
+def kept(row: dict[str, str], unit_desc: str, crop: str) -> bool:
+    """A published record of the crop's class and use, in `unit_desc`."""
+    return (
+        row["unit_desc"] == unit_desc
+        and row["class_desc"] == CROP_TO_CLASS_DESC[crop]
+        and row["util_practice_desc"] in KEPT_UTIL_PRACTICE_DESCS
+        and row["Value"] not in SUPPRESSED_VALUES
+    )
+
+
+def state_totals(
+    area_rows: list[dict[str, str]],
+    production_rows: list[dict[str, str]],
+    crop: str,
+) -> pandas.DataFrame:
+    """Harvested hectares and tonnes per state-year from STATE-level records (`fetch_rows`
+    with agg_level "STATE"), by the same record filter as `totals`: the anchor for counties
+    in no published county or pooled unit."""
+    sums: dict[tuple[str, int], list[float]] = collections.defaultdict(lambda: [0.0, 0.0])
+    seen: set[tuple[int, str, int]] = set()
+    for index, rows, unit_desc in ((0, area_rows, "ACRES"), (1, production_rows, "BU")):
+        for row in rows:
+            if not kept(row, unit_desc, crop):
+                continue
+            key = (f"{int(row['state_fips_code']):02d}", int(row["year"]))
+            # one record per state-year and statistic: a second (GRAIN beside ALL
+            # UTILIZATION PRACTICES) would double the total
+            assert (index, *key) not in seen, f"two {unit_desc} records for {key}"
+            seen.add((index, *key))
+            sums[key][index] += float(row["Value"].replace(",", ""))
+    t_per_bushel = (
+        COMMODITY_TO_LB_PER_BUSHEL[CROP_TO_COMMODITY_DESC[crop]] * KG_PER_LB / KG_PER_TONNE
+    )
+    return pandas.DataFrame.from_records(
+        [
+            {"state": state, "year": year, "area_ha": acres * HA_PER_ACRE,
+             "production_t": bushels * t_per_bushel}
+            for (state, year), (acres, bushels) in sorted(sums.items())
+            if acres > 0 and bushels > 0
+        ],
+        columns=["state", "year", "area_ha", "production_t"],
+    )
+
+
 def totals(
     area_rows: list[dict[str, str]],
     production_rows: list[dict[str, str]],
@@ -143,13 +187,7 @@ def totals(
             asd = get_asd(row)
             if fips is not None and asd is not None:
                 districts[fips] = asd
-            if (
-                (fips is None and asd is None)
-                or row["unit_desc"] != unit_desc
-                or row["class_desc"] != CROP_TO_CLASS_DESC[crop]
-                or row["util_practice_desc"] not in KEPT_UTIL_PRACTICE_DESCS
-                or row["Value"] in SUPPRESSED_VALUES
-            ):
+            if (fips is None and asd is None) or not kept(row, unit_desc, crop):
                 continue
             # published values carry thousands separators
             sums[(fips, asd or "", int(row["year"]))][index] += float(
@@ -198,14 +236,15 @@ def to_yield_t_ha(
 
 
 def fetch_rows(
-    crop: str, years: range, state_fips: tuple[str, ...]
+    crop: str, years: range, state_fips: tuple[str, ...], agg_level: str = "COUNTY"
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    """The raw county-level AREA HARVESTED and PRODUCTION records for one crop."""
+    """The raw AREA HARVESTED and PRODUCTION records for one crop, county-level by default
+    ("STATE" for `state_totals`)."""
     common = (
         ("key", env.get("USDA_NASS_API_KEY")),
         ("source_desc", "SURVEY"),
         ("sector_desc", "CROPS"),
-        ("agg_level_desc", "COUNTY"),
+        ("agg_level_desc", agg_level),
         ("freq_desc", "ANNUAL"),
         # keeps in-season forecasts out
         ("reference_period_desc", "YEAR"),

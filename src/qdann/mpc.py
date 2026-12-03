@@ -408,6 +408,18 @@ def readable(group: list, *args) -> bool:
     return True
 
 
+def shrink(on: Grid, crop: numpy.ndarray) -> tuple[Grid, numpy.ndarray]:
+    """`on` cut to the smallest window holding every True pixel of `crop`: the same Landsat
+    pixels, so a county whose crop sits in a corner of its box (a western valley) reads
+    only the blocks near it. An empty mask is returned as is."""
+    rows, cols = numpy.flatnonzero(crop.any(axis=1)), numpy.flatnonzero(crop.any(axis=0))
+    if not len(rows):
+        return on, crop
+    r0, r1, c0, c1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    window = Grid(on.crs, on.transform * Affine.translation(c0, r0), int(c1 - c0), int(r1 - r0))
+    return window, crop[r0:r1, c0:c1]
+
+
 def cropland(
     crop: str, polygon: shapely.Geometry, on: Grid, tiles: list[tuple[str, shapely.Geometry]]
 ) -> numpy.ndarray:
@@ -525,6 +537,9 @@ def county_means(
         fips: cropland(crop=crop, polygon=polygon, on=grids[fips], tiles=tiles)
         for fips, polygon in counties.items()
     }
+    # the Landsat reads cover the crop's box, not the county's: same pixels, fewer blocks
+    for fips in counties:
+        grids[fips], crops[fips] = shrink(grids[fips], crops[fips])
     logger.info("%d: %d scenes, %d CDL tiles", year, len(items), len(tiles))
     # a county without the crop this year has nothing to read: no rows, and with `full` an
     # empty series. A county-year read of nothing would still fetch every block it touches

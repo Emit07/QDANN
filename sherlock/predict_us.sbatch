@@ -14,9 +14,10 @@
 #   crop=maize; model=data/models/qdann_${crop}_us_2008_2023_l7_2021.pt
 #   scp from the laptop: $model, data/us/$crop/{counties.txt,states.txt,nass_${crop}_2008_2023.parquet},
 #     data/us/$crop/totals/ (one NASS pull per state, made by build.py)
-#   # each state's totals into its --out: the anchor step reads them there, never the API
+#   # each state's county and state totals into its --out: the anchor step reads them there,
+#   # never the API (the state row anchors counties in no county or pooled unit, #35)
 #   for s in $(cat data/us/$crop/states.txt); do mkdir -p $SCRATCH/qdann/us/$crop/$s && \
-#     cp data/us/$crop/totals/nass_totals_${crop}_$s.parquet $SCRATCH/qdann/us/$crop/$s/; done
+#     cp data/us/$crop/totals/nass_{,state_}totals_${crop}_$s.parquet $SCRATCH/qdann/us/$crop/$s/; done
 #   gridMET 2014-2023 is on $SCRATCH/qdann/gridmet from Iowa v1 (data/gridmet -> it); TIGER is
 #   cached by the container setup. CropScape's CDL for 2022-2023 for every state is fetched
 #   once, before the training reads (read.sbatch's header), into $SCRATCH/qdann/cdl via the
@@ -41,12 +42,15 @@
 #     \"\$((SLURM_ARRAY_TASK_ID + 1))p\" data/us/$crop/states.txt); for y in \$(seq 2014 2023); do \
 #     apptainer exec py.sif .venv/bin/python -m qdann.predict --crop $crop --model $model \
 #     --year \$y --anchored-30m --out \$SCRATCH/qdann/us/$crop/\$s || exit 1; done"
-# A county in no published NASS unit that year gets no anchored map (logged per state-year).
+# <state>/anchor_<crop>_<year>.json records which NASS level anchored each county: county,
+# pool (district or statewide combined row), state (#35), or none (no NASS row at all).
 #
 #SBATCH --job-name=qdann-us
 #SBATCH --partition=normal,owners
 #SBATCH --cpus-per-task=1
-#SBATCH --mem=12G
+# Iowa v1 peaked at 2.95 GB; memory grows with crop pixels x dates (the US's largest maize
+# county has ~2x Iowa's) and ~0.07 GB per million pixels of the crop's box
+#SBATCH --mem=16G
 #SBATCH --time=12:00:00
 # owners jobs can be preempted; a requeued task skips the county-years already done
 #SBATCH --requeue
@@ -58,13 +62,17 @@ cd "$SLURM_SUBMIT_DIR"
 : "${CROP:?}" "${MODEL:?}" "${LIST:?}"
 first=${FIRST:-2014}; last=${LAST:-2023}
 line=$((${OFFSET:-0} + SLURM_ARRAY_TASK_ID + 1))
-fips=$(sed -n "${line}p" "$LIST")
+# "<fips>" runs FIRST-LAST; "<fips> <year>" (a huge county box, build.py's BIG_PX) runs that year
+read -r fips year < <(sed -n "${line}p" "$LIST") || true
 [ -n "$fips" ] || { echo "no line $line in $LIST"; exit 1; }
+[ -n "$year" ] && first=$year && last=$year
 out="$SCRATCH/qdann/us/$CROP/${fips:0:2}"
 labels="data/us/$CROP/nass_${CROP}_2008_2023.parquet"
 # all checked before any read: a task fails in seconds, not after its Landsat reads
 for f in "$MODEL" "$labels"; do [ -s "$f" ] || { echo "no $f"; exit 1; }; done
-[ -s "$out/nass_totals_${CROP}_${fips:0:2}.parquet" ] || { echo "no NASS totals in $out: copy them first"; exit 1; }
+for t in nass_totals nass_state_totals; do
+    [ -s "$out/${t}_${CROP}_${fips:0:2}.parquet" ] || { echo "no $t in $out: copy them first"; exit 1; }
+done
 for year in $(seq "$first" "$last"); do for v in pr srad tmmn tmmx vpd; do
     [ -s "data/gridmet/${v}_${year}.nc" ] || { echo "no data/gridmet/${v}_${year}.nc: prefetch first"; exit 1; }
 done; done
