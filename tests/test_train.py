@@ -293,3 +293,27 @@ def test_bag_training_learns_the_pixel_pattern_and_debias_keeps_its_spread():
     assert got[True]["r"] > 0.85 and got[True]["sd_ratio"] > 0.9
     assert abs(got[True]["mean_diff"]) < 0.3
     assert got[False]["sd_ratio"] < 0.8
+
+
+def test_variance_head_learns_the_curvature_term():
+    # y = x.w + x0^2 / 2 with V's ddof 0: a county mean is exactly xbar.w + (xbar0^2 + V0) / 2.
+    # Every feature's V scales with the county's one spread, so only the summed term h(x).V
+    # is identified, not each coefficient (OLS on the true form recovers it exactly). h
+    # converges slower than g (0.60 of the true term at 1,000 steps, 0.83 at 3,000), so
+    # this checks the wiring at a cheap step count: the term is there, positive and tracks
+    # the truth; if v were dropped or mis-signed it would fail
+    d = synth.make_bags(n_counties=300, m=200, s=2.0, truth="quadratic", noise=0.0, seed=0,
+                        spread=0.9)
+    flat = d["x"].reshape(-1, synth.N_SIGNAL)
+    mean, std = flat.mean(dim=0), flat.std(dim=0)
+    x, xbar = (d["x"] - mean) / std, (d["xbar"] - mean) / std
+    ybar = (d["ybar"] - d["ybar"].mean()) / d["ybar"].std()
+    v = x.var(dim=1, unbiased=False)
+    model = train.fit_var(x=xbar, v=v, y=ybar, steps=1000, seed=0)
+    with torch.no_grad():
+        term = (model.h(xbar) * v).sum(dim=1)
+        true = 0.5 * std[0] ** 2 / d["ybar"].std() * v[:, 0]
+        assert 0.4 < (term.mean() / true.mean()).item() < 1.3
+        assert torch.corrcoef(torch.stack([term, true]))[0, 1] > 0.6
+        # without v the head is g alone: what pixels are predicted with
+        assert torch.equal(model(xbar)[0], model.g(xbar)[0])

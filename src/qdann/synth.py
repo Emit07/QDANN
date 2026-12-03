@@ -80,7 +80,7 @@ NOISE = 0.4
 
 
 def make_bags(
-    n_counties: int, m: int, s: float, truth: str, noise: float, seed: int
+    n_counties: int, m: int, s: float, truth: str, noise: float, seed: int, spread: float = 0.0
 ) -> dict[str, torch.Tensor]:
     """Counties as means of their pixels: x = mu_c + s * eps, y = x.w + g(x_0).
 
@@ -90,18 +90,28 @@ def make_bags(
     within-county yield SD; labels and county means are clean, as a county row's fit to
     the county-mean series nearly is. Returns pixels x (C, m, F), their clean y (C, m),
     and the county means xbar (C, F), ybar (C,).
+
+    `spread` > 0 gives each county its own spread, s * U(1 - spread, 1 + spread), so a
+    county's within-variance varies and a variance-aware head has something to learn from.
+    That draw comes last, and only then, so spread 0 is the original generator bit for bit.
     """
     generator = torch.Generator().manual_seed(seed)
     w = torch.randn(N_SIGNAL, generator=generator)
     mu = torch.randn(n_counties, 1, N_SIGNAL, generator=generator)
-    clean = mu + s * torch.randn(n_counties, m, N_SIGNAL, generator=generator)
+    eps = torch.randn(n_counties, m, N_SIGNAL, generator=generator)
+    fit_noise = torch.randn(n_counties, m, N_SIGNAL, generator=generator)
+    scale = s
+    if spread:
+        u = torch.rand(n_counties, 1, 1, generator=generator)
+        scale = s * (1 + spread * (2 * u - 1))
+    clean = mu + scale * eps
     curve = {
         "linear": torch.zeros_like(clean[..., 0]),
         "quadratic": 0.5 * clean[..., 0] ** 2,
         "tanh": 2 * torch.tanh(clean[..., 0]),
     }[truth]
     y = clean @ w + curve
-    x = clean + noise * s * torch.randn(clean.shape, generator=generator)
+    x = clean + noise * scale * fit_noise
     return {"x": x, "y": y, "xbar": clean.mean(dim=1), "ybar": y.mean(dim=1)}
 
 
@@ -119,6 +129,7 @@ def score_pixels(model, x: torch.Tensor, y: torch.Tensor, xbar_train: torch.Tens
     outside = torch.maximum(flat - hi, lo - flat).clamp(min=0).max(dim=1).values.numpy()
     centre = lambda v: (v.reshape(n, m) - v.reshape(n, m).mean(axis=1, keepdims=True)).reshape(-1)  # noqa: E731
     err = centre(yhat) - centre(truth)
+    ret["rmse_all"] = float(numpy.sqrt((err**2).mean()))
     for name, mask in (("inside", outside == 0), ("out_0_1", (outside > 0) & (outside <= 1)),
                        ("out_1+", outside > 1)):
         ret[f"rmse_{name}"] = float(numpy.sqrt((err[mask] ** 2).mean())) if mask.any() else None
@@ -126,12 +137,18 @@ def score_pixels(model, x: torch.Tensor, y: torch.Tensor, xbar_train: torch.Tens
     return ret
 
 
+V1_ARMS = ("plain", "mixed", "dann", "bag", "bag_nodebias")
+V2_ARMS = ("plain", "var")
+
+
 def run_cell(
     s: float, truth: str, noise: float, seed: int, steps: int = 6000,
-    n_train: int = 300, n_test: int = 100, m: int = 200,
+    n_train: int = 300, n_test: int = 100, m: int = 200, spread: float = 0.0,
+    arms: tuple[str, ...] = V1_ARMS,
 ) -> list[dict]:
-    """Every arm on one sweep cell and seed, each trained for `steps` optimizer steps."""
-    data = make_bags(n_counties=n_train + n_test, m=m, s=s, truth=truth, noise=noise, seed=seed)
+    """`arms` on one sweep cell and seed, each trained for `steps` optimizer steps."""
+    data = make_bags(n_counties=n_train + n_test, m=m, s=s, truth=truth, noise=noise, seed=seed,
+                     spread=spread)
     tr, te = slice(0, n_train), slice(n_train, None)
     # one scaler for pixels and county means, from the training pixels; labels on the
     # training counties
@@ -144,13 +161,15 @@ def run_cell(
     # `fit`'s steps an epoch at its batch of 256; it drops a trailing batch of one
     assert n_train % 256 != 1, "fit would drop a batch and take fewer steps than fit_bags"
     epochs = steps // ((n_train + 255) // 256)
-    cell = {"s": s, "truth": truth, "noise": noise, "seed": seed, "steps": steps}
+    cell = {"s": s, "truth": truth, "noise": noise, "spread": spread, "seed": seed, "steps": steps}
     rows = []
     for arm, kwargs in (
         ("plain", {}),
         ("mixed", {"target_x": pixels}),
         ("dann", {"target_x": pixels, "adversarial": True}),
     ):
+        if arm not in arms:
+            continue
         # dropout 0, as `fit_bags`: the arms differ only in what they train on
         model = train.fit(source_x=xbar[tr], source_y=ybar[tr], quantile=False,
                           epochs=epochs, seed=seed, dropout=0.0, **kwargs)
@@ -159,6 +178,8 @@ def run_cell(
     # test counties: it is a diagnostic, and `steps` is fixed in advance, not read off it
     seen = slice(0, 50)
     for arm, debias in (("bag", True), ("bag_nodebias", False)):
+        if arm not in arms:
+            continue
         trace = []
         model = train.fit_bags(
             bag_x=x[tr], bag_y=ybar[tr], steps=steps, seed=seed, debias=debias,
@@ -167,27 +188,52 @@ def run_cell(
         )
         rows.append(cell | {"arm": arm, "sd_ratio_by_step": trace}
                     | score_pixels(model, x[te], y[te], xbar[tr]))
+    if "var" in arms:
+        # V of the pixels the model sees (ddof 0), in the scaled units g sees
+        v = x[tr].var(dim=1, unbiased=False)
+        model = train.fit_var(x=xbar[tr], v=v, y=ybar[tr], steps=steps, seed=seed)
+        # the mechanism check, for a quadratic: the learned term h(x).V against the exact
+        # Jensen term V_0 / 2 in these units. Only the sum is identified (every V scales with
+        # the county's one spread), so it is compared summed, not per coefficient. With
+        # noise, V includes the fit noise, so the ratio is reported for noise 0 only.
+        ratio = None
+        if truth == "quadratic" and noise == 0:
+            with torch.no_grad():
+                term = (model.h(xbar[tr]) * v).sum(dim=1)
+            ratio = float(term.mean() / (0.5 * std[0] ** 2 / ystd * v[:, 0]).mean())
+        rows.append(cell | {"arm": "var", "v_term_ratio": ratio}
+                    | score_pixels(model, x[te], y[te], xbar[tr]))
     return rows
 
 
-def sweep_cells(seeds: int = 3) -> list[dict]:
-    grid = [{"s": s, "truth": t, "noise": 0.0} for s, t in itertools.product((0.5, 1.0, 2.0), TRUTHS)]
-    grid += [{"s": 1.0, "truth": t, "noise": NOISE} for t in ("quadratic", "tanh")]
-    return [c | {"seed": seed} for c in grid for seed in range(seeds)]
+def sweep_cells(seeds: int = 3, grid: str = "v1") -> list[dict]:
+    """v1: the bag-loss sweep (one s for every county). v2: the variance-aware head, each
+    county's s spread +-25% (the measured 1.0-1.6 within-county range), plain against var."""
+    if grid == "v1":
+        cells = [{"s": s, "truth": t, "noise": 0.0} for s, t in itertools.product((0.5, 1.0, 2.0), TRUTHS)]
+        cells += [{"s": 1.0, "truth": t, "noise": NOISE} for t in ("quadratic", "tanh")]
+    else:
+        cells = [{"s": s, "truth": t, "noise": 0.0, "spread": 0.25}
+                 for s, t in itertools.product((1.0, 2.0), ("quadratic", "tanh"))]
+        cells += [{"s": 1.0, "truth": t, "noise": NOISE, "spread": 0.25} for t in ("quadratic", "tanh")]
+        cells += [{"s": 2.0, "truth": "linear", "noise": 0.0, "spread": 0.25}]
+    return [c | {"seed": seed} for c in cells for seed in range(seeds)]
 
 
-def sweep(out: pathlib.Path, workers: int, steps: int, cell: int | None = None) -> None:
+def sweep(out: pathlib.Path, workers: int, steps: int, cell: int | None = None,
+          grid: str = "v1") -> None:
     """All cells (or only `sweep_cells()[cell]`, one Sherlock array task), one json line
     per arm, appended as each cell finishes; cells already in `out` are skipped, so a
     killed sweep resumes. The cache is valid only for unchanged code."""
-    key = lambda c: (c["s"], c["truth"], c["noise"], c["seed"], c["steps"])  # noqa: E731
+    key = lambda c: (c["s"], c["truth"], c["noise"], c.get("spread", 0.0), c["seed"], c["steps"])  # noqa: E731
     done = {key(json.loads(line)) for line in out.read_text().splitlines()} if out.exists() else set()
-    cells = sweep_cells() if cell is None else [sweep_cells()[cell]]
+    cells = sweep_cells(grid=grid) if cell is None else [sweep_cells(grid=grid)[cell]]
+    arms = V2_ARMS if grid == "v2" else V1_ARMS
     todo = [c for c in cells if key(c | {"steps": steps}) not in done]
     out.parent.mkdir(parents=True, exist_ok=True)
     failed = []
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
-        futures = {pool.submit(run_cell, steps=steps, **c): c for c in todo}
+        futures = {pool.submit(run_cell, steps=steps, arms=arms, **c): c for c in todo}
         for i, future in enumerate(concurrent.futures.as_completed(futures), 1):
             # one failed cell is logged, and the others are still written
             try:
@@ -210,12 +256,13 @@ def main() -> int:
     parser.add_argument("--steps", type=int, default=6000)
     parser.add_argument("--cell", type=int, help="run only sweep_cells()[CELL]")
     parser.add_argument("--n-cells", action="store_true", help="print the cell count")
+    parser.add_argument("--grid", choices=("v1", "v2"), default="v1")
     args = parser.parse_args()
     if args.n_cells:
-        print(len(sweep_cells()))
+        print(len(sweep_cells(grid=args.grid)))
         return 0
     if args.sweep:
-        sweep(args.sweep, workers=args.workers, steps=args.steps, cell=args.cell)
+        sweep(args.sweep, workers=args.workers, steps=args.steps, cell=args.cell, grid=args.grid)
         return 0
     scores = evaluate()
     for name, score in scores.items():

@@ -229,6 +229,59 @@ def fit_bags(
     return model.eval()
 
 
+class VarHead(torch.nn.Module):
+    """g(x) + h(x).v: the plain head plus a term linear in the within-county variance v.
+
+    A county label is E[f(pixel)] ~ f(xbar) + 1/2 tr(H V) (second order; exact for a
+    quadratic f with V's ddof 0). Trained on county rows with their V, g is pushed toward f
+    itself rather than f smoothed by the county's spread; pixels are predicted with v None,
+    i.e. V = 0, which the term's linearity in v makes a principled limit, not an
+    extrapolation. h is linear in x: a free h(x) is not identified against g.
+    # ponytail: diagonal V only; add covariances if a correlated-curvature truth needs them.
+    Returns a tuple like QDANN, so `model(x)[0]` callers work unchanged.
+    """
+
+    def __init__(self, n_features: int, n_var: int) -> None:
+        super().__init__()
+        self.g = QDANN(n_features=n_features, lambda_=0.0, dropout=0.0)
+        self.h = torch.nn.Linear(n_features, n_var)
+
+    def forward(self, x: torch.Tensor, v: torch.Tensor | None = None) -> tuple[torch.Tensor]:
+        y = self.g(x)[0]
+        return (y if v is None else y + (self.h(x) * v).sum(dim=1),)
+
+
+def fit_var(
+    x: torch.Tensor,
+    v: torch.Tensor,
+    y: torch.Tensor,
+    steps: int,
+    seed: int = 0,
+    batch_size: int = 256,
+    learning_rate: float = 1e-3,
+) -> VarHead:
+    """Train `VarHead` with MSE on county rows x (n, F), their variances v (n, K) and
+    labels y (n,), all standardized; `steps` optimizer steps over shuffled batches as in
+    `fit` (a trailing batch of one is skipped for BatchNorm), so it matches `fit` on steps."""
+    torch.manual_seed(seed)
+    torch.set_num_threads(1)  # as in `fit`
+    model = VarHead(n_features=x.shape[1], n_var=v.shape[1])
+    optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate, fused=True)
+    step = 0
+    while step < steps:
+        for batch in torch.randperm(len(y)).split(batch_size):
+            if len(batch) < 2:
+                continue
+            loss = ((model(x[batch], v[batch])[0] - y[batch]) ** 2).mean()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            step += 1
+            if step == steps:
+                break
+    return model.eval()
+
+
 def demeaned(groups, ours, ref) -> dict[str, float]:
     """Pattern agreement inside groups (counties, county-years): r, SD ratio and slope of
     `ours` on `ref` after removing each group's mean from both, so a level offset scores
